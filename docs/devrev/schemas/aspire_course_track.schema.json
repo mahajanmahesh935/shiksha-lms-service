@@ -1,0 +1,212 @@
+{
+  "type": "tenant_fragment",
+  "description": "WHAT IT IS: One learner's progress in one LMS course. One record = one learner x one course they are enrolled in. WHAT IT ANSWERS: How far each learner is in each course; who completed which course and when; who has not started; when each learner was last active; who has a course certificate. WHERE IT COMES FROM: LMS user_enrollments and course_track tables, synced by the LMS service when a learner's lessons, course or enrollment change. HOW IT IS IDENTIFIED AND LINKED: external_id = {aspire_user_id}:{course_id}; unique_key CRST:{aspire_user_id}:{course_id}. Belongs to one learner (rev_user) and one course (course); ALP records also reference the Aspire Cohort (aspire_cohort). HOW TO REPORT ON IT: Filter by program, then aspire_cohort (or cohort_id) or pathway_id. Use status = Completed for completion and progress for how far along. Follow the course reference for the course name and order. WHAT NOT TO DO: Don't count enrollments in a cohort from Aspire Course Track (a learner has one record per course); use ALP Enrollment. Don't count Started, Incomplete or Submitted as completed. Don't include Not Eligible records in completion rates.",
+  "leaf_type": "aspire_course_track",
+  "leaf_type_display_name": "Aspire Course Track",
+  "is_custom_leaf_type": true,
+  "id_prefix": "CRST",
+  "fields": [
+    {
+      "name": "rev_user",
+      "field_type": "id",
+      "is_filterable": true,
+      "description": "The learner (Rev User, external_ref = Aspire user ID). One learner has one record per course.",
+      "ui": {
+        "display_name": "Learner (Rev User)",
+        "group_name": "Keys"
+      },
+      "id_type": [
+        "revu"
+      ]
+    },
+    {
+      "name": "course",
+      "field_type": "id",
+      "is_filterable": true,
+      "description": "The course (Aspire Course record). Follow it for the course name, order and total lessons.",
+      "ui": {
+        "display_name": "Course",
+        "group_name": "Keys"
+      },
+      "id_type": [
+        "custom_object.aspire_course"
+      ]
+    },
+    {
+      "name": "aspire_cohort",
+      "field_type": "id",
+      "is_filterable": true,
+      "description": "The Aspire Cohort this course progress record belongs to (ALP only; empty for ELP). Use it to filter and group by cohort and to reach cohort details: name, year, intake number, status and dates.",
+      "ui": {
+        "display_name": "Aspire Cohort",
+        "group_name": "Keys"
+      },
+      "id_type": [
+        "custom_object.aspire_cohort"
+      ]
+    },
+    {
+      "name": "external_id",
+      "field_type": "tokens",
+      "is_filterable": true,
+      "description": "Lookup key for sync: {aspire_user_id}:{course_id}.",
+      "ui": {
+        "display_name": "External ID",
+        "group_name": "Keys"
+      }
+    },
+    {
+      "name": "aspire_user_id",
+      "field_type": "tokens",
+      "is_filterable": true,
+      "description": "Aspire user ID (UUID) of the learner.",
+      "ui": {
+        "display_name": "Aspire User ID",
+        "group_name": "Keys"
+      }
+    },
+    {
+      "name": "course_id",
+      "field_type": "tokens",
+      "is_filterable": true,
+      "description": "LMS courseId (UUID); same value as course_id on Aspire Course.",
+      "ui": {
+        "display_name": "Course ID",
+        "group_name": "Keys"
+      }
+    },
+    {
+      "name": "program",
+      "field_type": "enum",
+      "is_filterable": true,
+      "description": "Copied from the course: ALP (cohort course) or ELP (pathway course).",
+      "ui": {
+        "display_name": "Program",
+        "group_name": "Course"
+      },
+      "allowed_values": [
+        "ALP",
+        "ELP"
+      ]
+    },
+    {
+      "name": "cohort_id",
+      "field_type": "tokens",
+      "is_filterable": true,
+      "description": "Copied from the course: Aspire cohortId for ALP courses. Empty for ELP.",
+      "ui": {
+        "display_name": "Cohort ID",
+        "group_name": "Course"
+      }
+    },
+    {
+      "name": "pathway_id",
+      "field_type": "tokens",
+      "is_filterable": true,
+      "description": "Copied from the course: pathways.id for ELP courses. Empty for ALP.",
+      "ui": {
+        "display_name": "Pathway ID",
+        "group_name": "Course"
+      }
+    },
+    {
+      "name": "status",
+      "field_type": "enum",
+      "is_filterable": true,
+      "description": "LMS course_track status. Not Started = enrolled but has not opened the course. Started = opened the course; completion criteria not met yet. Incomplete = the LMS marked the course incomplete: completion criteria not met. Submitted = the learner submitted the course for review; not done yet. Completed = completion criteria met; the only value that counts as done. Not Eligible = the learner is not eligible for this course; exclude from completion rates.",
+      "ui": {
+        "display_name": "Status",
+        "group_name": "Progress"
+      },
+      "allowed_values": [
+        "Not Started",
+        "Started",
+        "Incomplete",
+        "Submitted",
+        "Completed",
+        "Not Eligible"
+      ]
+    },
+    {
+      "name": "completed_lessons",
+      "field_type": "int",
+      "is_filterable": true,
+      "description": "Lessons the learner has completed, out of total_lessons.",
+      "ui": {
+        "display_name": "Completed Lessons",
+        "group_name": "Progress"
+      }
+    },
+    {
+      "name": "total_lessons",
+      "field_type": "int",
+      "is_filterable": true,
+      "description": "Lessons that count toward completing the course, as counted on the learner's course track. Can differ from total_lessons on Aspire Course if lessons were added after the learner started.",
+      "ui": {
+        "display_name": "Total Lessons",
+        "group_name": "Progress"
+      }
+    },
+    {
+      "name": "progress",
+      "field_type": "int",
+      "is_filterable": true,
+      "description": "completed_lessons / total_lessons x 100, rounded, 0 to 100. Empty when the course has no countable lessons.",
+      "ui": {
+        "display_name": "Progress (%)",
+        "group_name": "Progress",
+        "unit": "%"
+      }
+    },
+    {
+      "name": "certificate_issued",
+      "field_type": "bool",
+      "is_filterable": true,
+      "description": "True once the LMS has issued the course certificate.",
+      "ui": {
+        "display_name": "Certificate Issued",
+        "group_name": "Progress"
+      }
+    },
+    {
+      "name": "enrolled_at",
+      "field_type": "timestamp",
+      "is_filterable": true,
+      "description": "When the learner was enrolled in the course.",
+      "ui": {
+        "display_name": "Enrolled At",
+        "group_name": "Dates"
+      }
+    },
+    {
+      "name": "started_at",
+      "field_type": "timestamp",
+      "is_filterable": true,
+      "description": "When the learner started the course.",
+      "ui": {
+        "display_name": "Started At",
+        "group_name": "Dates"
+      }
+    },
+    {
+      "name": "completed_at",
+      "field_type": "timestamp",
+      "is_filterable": true,
+      "description": "When the learner completed the course. Empty until status is Completed.",
+      "ui": {
+        "display_name": "Completed At",
+        "group_name": "Dates"
+      }
+    },
+    {
+      "name": "last_activity_at",
+      "field_type": "timestamp",
+      "is_filterable": true,
+      "description": "Newest of the course's last-accessed time and the learner's latest lesson activity in it.",
+      "ui": {
+        "display_name": "Last Activity At",
+        "group_name": "Dates"
+      }
+    }
+  ]
+}

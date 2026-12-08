@@ -1,0 +1,363 @@
+import { Logger } from '@nestjs/common';
+import { DevRevApiError } from './devrev.client';
+import { ParentMissingError } from './devrev-record.service';
+import { DevRevSyncConfig } from './devrev-sync.config';
+import { DevRevLeafType, NO_USER_ID } from './entities/devrev-sync.entity';
+import { LearnerCourse, LearnerSnapshot } from './learner-source.loader';
+import { LearnerSyncError, LearnerSyncService } from './learner-sync.service';
+import { CourseSource } from './lms-payloads';
+
+const USER = 'u-1';
+const COHORT = 'c-1';
+
+function config(env: Record<string, string> = {}): DevRevSyncConfig {
+  const values: Record<string, string> = {
+    DEVREV_SYNC_ENABLED: 'true',
+    DEVREV_API_TOKEN: 'token',
+    ...env,
+  };
+  return new DevRevSyncConfig({ get: (key: string) => values[key] } as any);
+}
+
+const courseSource = (
+  courseId: string,
+  link: { cohortId?: string; pathwayId?: string },
+  active = true,
+): CourseSource => ({
+  courseId,
+  title: `Course ${courseId}`,
+  active,
+  cohortId: link.cohortId ?? null,
+  pathwayId: link.pathwayId ?? null,
+  totalLessons: 4,
+  ordering: 1,
+  startDatetime: null,
+  endDatetime: null,
+});
+
+const item = (
+  courseId: string,
+  link: { cohortId?: string; pathwayId?: string },
+): LearnerCourse => ({
+  course: courseSource(courseId, link),
+  track: {
+    userId: USER,
+    courseId,
+    enrolledAt: null,
+    status: 'incomplete',
+    noOfLessons: 4,
+    completedLessons: 1,
+    startDatetime: null,
+    endDatetime: null,
+    lastAccessedDate: null,
+    lastLessonActivityAt: null,
+    certificateIssued: false,
+  },
+});
+
+const snapshot = (
+  courses: LearnerCourse[] = [
+    item('alp-course', { cohortId: COHORT }),
+    item('elp-course', { pathwayId: 'p-1' }),
+  ],
+): LearnerSnapshot => ({ userId: USER, courses });
+
+const unavailable = () =>
+  new DevRevApiError(
+    'down',
+    'custom-objects.create',
+    503,
+    true,
+    null,
+    null,
+    null,
+  );
+
+describe('LearnerSyncService', () => {
+  let loader: { load: jest.Mock; loadCourse: jest.Mock };
+  let records: {
+    resolveRevUser: jest.Mock;
+    resolveCohort: jest.Mock;
+    upsertCustomObject: jest.Mock;
+    markWaiting: jest.Mock;
+    wasSynced: jest.Mock;
+  };
+
+  const service = (env: Record<string, string> = {}) =>
+    new LearnerSyncService(config(env), loader as any, records as any);
+  const upserts = () => records.upsertCustomObject.mock.calls.map((c) => c[0]);
+
+  beforeEach(() => {
+    jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+    loader = {
+      load: jest.fn().mockResolvedValue(snapshot()),
+      loadCourse: jest.fn(),
+    };
+    records = {
+      resolveRevUser: jest.fn().mockResolvedValue('don:revu'),
+      resolveCohort: jest.fn().mockResolvedValue('don:coht'),
+      upsertCustomObject: jest.fn(async (input) => ({
+        devrevId: `don:${input.leafType}:${input.externalId}`,
+      })),
+      markWaiting: jest.fn().mockResolvedValue(undefined),
+      wasSynced: jest.fn().mockResolvedValue(false),
+    };
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  describe('syncLearner', () => {
+    it('writes each course before its track, with Rev User, course and cohort references', async () => {
+      const result = await service().syncLearner(USER);
+      expect(result).toEqual({
+        userId: USER,
+        outcome: 'synced',
+        courses: 2,
+        courseTracks: 2,
+      });
+      expect(upserts().map((u) => `${u.leafType} ${u.externalId}`)).toEqual([
+        'aspire_course alp-course',
+        'aspire_course elp-course',
+        `aspire_course_track ${USER}:alp-course`,
+        `aspire_course_track ${USER}:elp-course`,
+      ]);
+
+      const [alpCourse, elpCourse, alpTrack, elpTrack] = upserts();
+      expect(alpCourse).toMatchObject({
+        uniqueKey: 'CRSE:alp-course',
+        userId: NO_USER_ID,
+        cohortId: COHORT,
+        courseId: 'alp-course',
+        title: 'Course alp-course',
+      });
+      expect(alpCourse.fields).toMatchObject({
+        program: 'ALP',
+        status: 'Active',
+        aspire_cohort: 'don:coht',
+        total_lessons: 4,
+      });
+      expect(elpCourse.fields.aspire_cohort).toBeUndefined();
+      expect(alpTrack).toMatchObject({
+        uniqueKey: `CRST:${USER}:alp-course`,
+        userId: USER,
+        courseId: 'alp-course',
+      });
+      expect(alpTrack.fields).toMatchObject({
+        rev_user: 'don:revu',
+        course: 'don:aspire_course:alp-course',
+        aspire_cohort: 'don:coht',
+        progress: 25,
+      });
+      expect(elpTrack.fields.aspire_cohort).toBeUndefined();
+      // ELP courses have no cohort to look up.
+      expect(records.resolveCohort).toHaveBeenCalledTimes(1);
+    });
+
+    it('looks each cohort up once per job', async () => {
+      loader.load.mockResolvedValue(
+        snapshot([
+          item('a', { cohortId: COHORT }),
+          item('b', { cohortId: COHORT }),
+        ]),
+      );
+      await service().syncLearner(USER);
+      expect(records.resolveCohort).toHaveBeenCalledTimes(1);
+    });
+
+    it('skips when sync is off or there is nothing to sync', async () => {
+      expect(
+        (await service({ DEVREV_SYNC_ENABLED: 'false' }).syncLearner(USER))
+          .outcome,
+      ).toBe('skipped');
+      loader.load.mockResolvedValue(snapshot([]));
+      expect((await service().syncLearner(USER)).outcome).toBe('skipped');
+      expect(records.upsertCustomObject).not.toHaveBeenCalled();
+    });
+
+    it('with a cohort allowlist, syncs only that cohort and holds pathway courses back', async () => {
+      loader.load.mockResolvedValue(
+        snapshot([
+          item('alp-course', { cohortId: COHORT }),
+          item('other-cohort', { cohortId: 'c-2' }),
+          item('elp-course', { pathwayId: 'p-1' }),
+        ]),
+      );
+      await service({ DEVREV_SYNC_COHORT_ALLOWLIST: COHORT }).syncLearner(USER);
+      expect(upserts().map((u) => u.externalId)).toEqual([
+        'alp-course',
+        `${USER}:alp-course`,
+      ]);
+    });
+
+    it('still writes the courses when the Rev User is missing, and marks the tracks waiting', async () => {
+      records.resolveRevUser.mockRejectedValue(
+        new ParentMissingError(DevRevLeafType.REV_USER, USER),
+      );
+      const error = await service()
+        .syncLearner(USER)
+        .catch((e) => e);
+      expect(error).toBeInstanceOf(LearnerSyncError);
+      expect(error.retryable).toBe(true);
+      expect(upserts().map((u) => u.leafType)).toEqual([
+        'aspire_course',
+        'aspire_course',
+      ]);
+      expect(records.markWaiting).toHaveBeenCalledTimes(2);
+      expect(records.markWaiting.mock.calls[0]).toEqual([
+        DevRevLeafType.COURSE_TRACK,
+        `${USER}:alp-course`,
+        USER,
+        expect.objectContaining({ courseId: 'alp-course', cohortId: COHORT }),
+        expect.stringContaining('waiting for parent'),
+      ]);
+    });
+
+    it('a missing cohort holds back that course and its track only', async () => {
+      records.resolveCohort.mockRejectedValue(
+        new ParentMissingError(DevRevLeafType.ASPIRE_COHORT, COHORT),
+      );
+      const error = await service()
+        .syncLearner(USER)
+        .catch((e) => e);
+      expect(error.retryable).toBe(true);
+      expect(upserts().map((u) => u.externalId)).toEqual([
+        'elp-course',
+        `${USER}:elp-course`,
+      ]);
+      expect(records.markWaiting).toHaveBeenCalledWith(
+        DevRevLeafType.COURSE_TRACK,
+        `${USER}:alp-course`,
+        USER,
+        expect.anything(),
+        expect.stringContaining('aspire_cohort c-1 is not in DevRev yet'),
+      );
+    });
+
+    it('skips the track of a course that failed, writes the rest, then fails the job', async () => {
+      records.upsertCustomObject.mockImplementation(async (input) => {
+        if (input.externalId === 'alp-course') throw unavailable();
+        return { devrevId: `don:${input.externalId}` };
+      });
+      const error = await service()
+        .syncLearner(USER)
+        .catch((e) => e);
+      expect(error).toBeInstanceOf(LearnerSyncError);
+      expect(error.retryable).toBe(true);
+      expect(upserts().map((u) => u.externalId)).toEqual([
+        'alp-course',
+        'elp-course',
+        `${USER}:elp-course`,
+      ]);
+    });
+
+    it('is not retryable when every failure is a schema error', async () => {
+      records.upsertCustomObject.mockRejectedValue(
+        new DevRevApiError(
+          'bad',
+          'custom-objects.create',
+          400,
+          false,
+          null,
+          null,
+          null,
+          'field_not_in_schema',
+        ),
+      );
+      const error = await service()
+        .syncLearner(USER)
+        .catch((e) => e);
+      expect(error.retryable).toBe(false);
+      // A schema error won't fix itself: no waiting row for retry-failed.
+      expect(records.markWaiting).not.toHaveBeenCalled();
+    });
+
+    it('passes a 429 wait through so the job is delayed without using an attempt', async () => {
+      records.upsertCustomObject.mockRejectedValue(
+        new DevRevApiError(
+          'slow down',
+          'custom-objects.update',
+          429,
+          true,
+          12000,
+          null,
+          null,
+        ),
+      );
+      const error = await service()
+        .syncLearner(USER)
+        .catch((e) => e);
+      expect(error.rateLimitedMs).toBe(12000);
+    });
+  });
+
+  describe('syncCourse', () => {
+    it('writes an Active course with its cohort', async () => {
+      loader.loadCourse.mockResolvedValue(
+        courseSource('alp-course', { cohortId: COHORT }),
+      );
+      expect(await service().syncCourse('alp-course')).toEqual({
+        courseId: 'alp-course',
+        outcome: 'synced',
+      });
+      expect(upserts()).toHaveLength(1);
+      expect(upserts()[0].fields).toMatchObject({
+        status: 'Active',
+        aspire_cohort: 'don:coht',
+      });
+    });
+
+    it('marks a synced course Unpublished once it is unpublished or deleted', async () => {
+      loader.loadCourse.mockResolvedValue(
+        courseSource('alp-course', { cohortId: COHORT }, false),
+      );
+      records.wasSynced.mockResolvedValue(true);
+      await service().syncCourse('alp-course');
+      expect(upserts()[0].fields.status).toBe('Unpublished');
+    });
+
+    it('leaves out an unpublished course that was never synced', async () => {
+      loader.loadCourse.mockResolvedValue(
+        courseSource('draft', { cohortId: COHORT }, false),
+      );
+      expect((await service().syncCourse('draft')).outcome).toBe('skipped');
+      expect(records.upsertCustomObject).not.toHaveBeenCalled();
+    });
+
+    it('skips courses outside any cohort or pathway, and outside the allowlist', async () => {
+      loader.loadCourse.mockResolvedValue(null);
+      expect((await service().syncCourse('x')).outcome).toBe('skipped');
+      loader.loadCourse.mockResolvedValue(
+        courseSource('elp-course', { pathwayId: 'p-1' }),
+      );
+      expect(
+        (
+          await service({ DEVREV_SYNC_COHORT_ALLOWLIST: COHORT }).syncCourse(
+            'elp-course',
+          )
+        ).outcome,
+      ).toBe('skipped');
+      expect(records.upsertCustomObject).not.toHaveBeenCalled();
+    });
+
+    it('waits for a missing cohort, with a FAILED course row for retry-failed', async () => {
+      loader.loadCourse.mockResolvedValue(
+        courseSource('alp-course', { cohortId: COHORT }),
+      );
+      records.resolveCohort.mockRejectedValue(
+        new ParentMissingError(DevRevLeafType.ASPIRE_COHORT, COHORT),
+      );
+      const error = await service()
+        .syncCourse('alp-course')
+        .catch((e) => e);
+      expect(error).toBeInstanceOf(LearnerSyncError);
+      expect(error.retryable).toBe(true);
+      expect(records.markWaiting).toHaveBeenCalledWith(
+        DevRevLeafType.COURSE,
+        'alp-course',
+        NO_USER_ID,
+        expect.objectContaining({ courseId: 'alp-course' }),
+        expect.stringContaining('waiting for parent'),
+      );
+    });
+  });
+});

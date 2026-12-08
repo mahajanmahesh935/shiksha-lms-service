@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
 import { InjectQueue, Processor, WorkerHost } from '@nestjs/bullmq';
@@ -10,6 +10,8 @@ import {
 } from './entities/progress-recalculation-job.entity';
 import { Course } from '../courses/entities/course.entity';
 import { Module as CourseModule } from '../modules/entities/module.entity';
+import { DevRevSyncQueue } from '../devrev-sync/devrev-sync.queue';
+import { LearnerSourceLoader } from '../devrev-sync/learner-source.loader';
 
 @Injectable()
 @Processor('recalculate-progress')
@@ -26,6 +28,8 @@ export class RecalculateProgressQueueService extends WorkerHost {
     private readonly moduleRepo: Repository<CourseModule>,
     private readonly dataSource: DataSource,
     private readonly configService: ConfigService,
+    @Optional() private readonly devRevSyncQueue?: DevRevSyncQueue,
+    @Optional() private readonly devRevLoader?: LearnerSourceLoader,
   ) {
     super();
     this.batchSize = Number(this.configService.get<string>('RECALCULATE_PROGRESS_BATCH_SIZE', '500'));
@@ -268,6 +272,22 @@ export class RecalculateProgressQueueService extends WorkerHost {
       }
 
       await this.jobRepo.update(jobId, { status: JobStatus.COMPLETED });
+
+      // DevRev: total_lessons changed on the course and for every learner in it.
+      // Best effort: a sync problem must not fail the recalculation job.
+      if (this.devRevSyncQueue?.isRunning && this.devRevLoader) {
+        try {
+          this.devRevSyncQueue.enqueueCourse(courseId);
+          const userIds = await this.devRevLoader.userIdsInCourse(courseId);
+          await this.devRevSyncQueue.enqueueLearners(userIds);
+        } catch (devRevError) {
+          new Logger('DevRevSync').error(
+            `DevRev: could not queue learners of course ${courseId}: ${
+              devRevError instanceof Error ? devRevError.message : devRevError
+            }`,
+          );
+        }
+      }
     } catch (err) {
       await this.jobRepo.update(jobId, {
         status: JobStatus.FAILED,

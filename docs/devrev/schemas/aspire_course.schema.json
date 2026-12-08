@@ -1,0 +1,141 @@
+{
+  "type": "tenant_fragment",
+  "description": "WHAT IT IS: One LMS course. ALP courses belong to a cohort (cohort_id and aspire_cohort set); ELP courses belong to a pathway (pathway_id set). One record = one course. WHAT IT ANSWERS: Which courses each cohort or pathway has, in what order, and how many lessons count toward completing each; which courses are still published. WHERE IT COMES FROM: LMS courses table (courses with params.cohortId or params.pathwayId), synced by the LMS service when a course is published, changed, unpublished or deleted. HOW IT IS IDENTIFIED AND LINKED: course_id (LMS courseId, a UUID) is the stable key; external_id = course_id; unique_key CRSE:{courseId}. ALP courses reference one Aspire Cohort (aspire_cohort). Referenced by the course field on Aspire Course Track (one record per enrolled learner). HOW TO REPORT ON IT: Filter status = Active for current courses. Group by program, then aspire_cohort (or cohort_id) or pathway_id; order by ordering. WHAT NOT TO DO: Don't read learner progress here; use Aspire Course Track. Don't join or filter on course_name, which can be renamed and differs between cohorts; use course_id. Don't infer a course's role (e.g. orientation) from its name; the LMS does not record one.",
+  "leaf_type": "aspire_course",
+  "leaf_type_display_name": "Aspire Course",
+  "is_custom_leaf_type": true,
+  "id_prefix": "CRSE",
+  "fields": [
+    {
+      "name": "external_id",
+      "field_type": "tokens",
+      "is_filterable": true,
+      "description": "Lookup key for sync. Always equal to course_id (the LMS courseId UUID).",
+      "ui": {
+        "display_name": "External ID",
+        "group_name": "Keys"
+      }
+    },
+    {
+      "name": "course_id",
+      "field_type": "tokens",
+      "is_filterable": true,
+      "description": "LMS courseId (UUID). Stable: does not change if the course is renamed. Use this to join to Aspire Course Track.",
+      "ui": {
+        "display_name": "Course ID",
+        "group_name": "Keys"
+      }
+    },
+    {
+      "name": "aspire_cohort",
+      "field_type": "id",
+      "is_filterable": true,
+      "description": "The Aspire Cohort this course belongs to (ALP only; empty for ELP). Use it to filter and group by cohort and to reach cohort details: name, year, intake number, status and dates.",
+      "ui": {
+        "display_name": "Aspire Cohort",
+        "group_name": "Keys"
+      },
+      "id_type": [
+        "custom_object.aspire_cohort"
+      ]
+    },
+    {
+      "name": "course_name",
+      "field_type": "tokens",
+      "is_filterable": true,
+      "description": "Course title in the LMS. Display only: it can be renamed and differs between cohorts, so use course_id for joins.",
+      "ui": {
+        "display_name": "Course Name",
+        "group_name": "Course"
+      }
+    },
+    {
+      "name": "program",
+      "field_type": "enum",
+      "is_filterable": true,
+      "description": "ALP = the course belongs to an ALP cohort (LMS course.params.cohortId). ELP = it belongs to an ELP pathway (course.params.pathwayId).",
+      "ui": {
+        "display_name": "Program",
+        "group_name": "Course"
+      },
+      "allowed_values": [
+        "ALP",
+        "ELP"
+      ]
+    },
+    {
+      "name": "cohort_id",
+      "field_type": "tokens",
+      "is_filterable": true,
+      "description": "Aspire cohortId (UUID) of the ALP cohort this course belongs to; same value as cohort_id on Aspire Cohort. Kept as text for filtering and sync lookups; use aspire_cohort to reach cohort details. Empty for ELP courses.",
+      "ui": {
+        "display_name": "Cohort ID",
+        "group_name": "Course"
+      }
+    },
+    {
+      "name": "pathway_id",
+      "field_type": "tokens",
+      "is_filterable": true,
+      "description": "User Service pathways.id (UUID) of the ELP pathway this course belongs to. Empty for ALP courses.",
+      "ui": {
+        "display_name": "Pathway ID",
+        "group_name": "Course"
+      }
+    },
+    {
+      "name": "status",
+      "field_type": "enum",
+      "is_filterable": true,
+      "description": "Active = published in the LMS. Unpublished = unpublished or deleted in the LMS after it was synced; the LMS service sets this instead of deleting the record so learner history stays. Exclude Unpublished from current course lists.",
+      "ui": {
+        "display_name": "Status",
+        "group_name": "Course"
+      },
+      "allowed_values": [
+        "Active",
+        "Unpublished"
+      ]
+    },
+    {
+      "name": "total_lessons",
+      "field_type": "int",
+      "is_filterable": true,
+      "description": "Published top-level lessons with considerForPassing = true: the lessons that count toward completing the course. A learner's own count is on Aspire Course Track.",
+      "ui": {
+        "display_name": "Total Lessons",
+        "group_name": "Course"
+      }
+    },
+    {
+      "name": "ordering",
+      "field_type": "int",
+      "is_filterable": true,
+      "description": "Position of the course in the LMS course list. Lower comes first.",
+      "ui": {
+        "display_name": "Ordering",
+        "group_name": "Course"
+      }
+    },
+    {
+      "name": "start_date",
+      "field_type": "date",
+      "is_filterable": true,
+      "description": "Course start date in the LMS, if set.",
+      "ui": {
+        "display_name": "Start Date",
+        "group_name": "Course"
+      }
+    },
+    {
+      "name": "end_date",
+      "field_type": "date",
+      "is_filterable": true,
+      "description": "Course end date in the LMS, if set.",
+      "ui": {
+        "display_name": "End Date",
+        "group_name": "Course"
+      }
+    }
+  ]
+}

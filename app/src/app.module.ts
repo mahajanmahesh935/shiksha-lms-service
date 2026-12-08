@@ -16,6 +16,7 @@ import { TrackingModule } from './tracking/tracking.module';
 import { CloudStorageModule } from '@tekdi/nestjs-cloud-storage';
 import { ConfigurationModule } from './configuration/configuration.module';
 import { AspireLeaderModule } from './aspire-leader/aspire-leader.module';
+import { DevRevSyncModule } from './devrev-sync/devrev-sync.module';
 
 @Module({
   imports: [
@@ -61,6 +62,7 @@ import { AspireLeaderModule } from './aspire-leader/aspire-leader.module';
     HealthModule,
     TrackingModule,
     AspireLeaderModule,
+    DevRevSyncModule, // DevRev sync of LMS progress; off unless DEVREV_SYNC_ENABLED=true
   ],
   controllers: [AppController],
   providers: [AppService],

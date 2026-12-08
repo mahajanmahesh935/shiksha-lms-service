@@ -74,4 +74,10 @@ export const API_IDS = {
   UPDATE_TEST_PROGRESS: 'api.tracking.update_test_progress',
   GET_AGGREGATED_CONTENT: 'api.course.aggregate.content',
   GET_AGGREGATED_COURSES: 'api.course.aggregate.course',
+
+  // DevRev sync admin APIs
+  DEVREV_SYNC_RESYNC: 'api.devrev-sync.resync',
+  DEVREV_SYNC_BACKFILL: 'api.devrev-sync.backfill',
+  DEVREV_SYNC_STATUS: 'api.devrev-sync.status',
+  DEVREV_SYNC_RETRY_FAILED: 'api.devrev-sync.retry-failed',
 };

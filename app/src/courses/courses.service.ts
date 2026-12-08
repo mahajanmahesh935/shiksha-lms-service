@@ -3,6 +3,7 @@ import {
   NotFoundException,
   Logger,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import axios from 'axios';
@@ -60,6 +61,7 @@ import {
 import { CacheConfigService } from '../cache/cache-config.service';
 import { ModulesService } from 'src/modules/modules.service';
 import { OrderingService } from '../common/services/ordering.service';
+import { DevRevSyncQueue } from '../devrev-sync/devrev-sync.queue';
 
 @Injectable()
 export class CoursesService {
@@ -89,6 +91,7 @@ export class CoursesService {
     private readonly modulesService: ModulesService,
     private readonly orderingService: OrderingService,
     private readonly configService: ConfigService,
+    @Optional() private readonly devRevSyncQueue?: DevRevSyncQueue,
   ) {}
 
   /**
@@ -202,6 +205,8 @@ export class CoursesService {
         organisationId,
       ),
     ]);
+
+    this.devRevSyncQueue?.enqueueCourse(result.courseId); // DevRev: aspire_course
 
     return result;
   }
@@ -1899,6 +1904,7 @@ export class CoursesService {
         organisationId,
       ),
     ]);
+    this.devRevSyncQueue?.enqueueCourse(courseId); // DevRev: name, dates, status
     return savedCourse;
   }
 
@@ -1976,6 +1982,8 @@ export class CoursesService {
           organisationId,
         ),
       ]);
+
+      this.devRevSyncQueue?.enqueueCourse(courseId); // DevRev: status Unpublished
 
       return {
         success: true,
@@ -2566,6 +2574,7 @@ export class CoursesService {
           tenantId,
           organisationId,
         );
+        this.devRevSyncQueue?.enqueueCourse(courseId); // DevRev: ordering
       }
 
       return result;

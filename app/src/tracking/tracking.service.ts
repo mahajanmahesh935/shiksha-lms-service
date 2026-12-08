@@ -4,6 +4,7 @@ import {
   BadRequestException,
   Logger,
   Inject,
+  Optional,
   forwardRef,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -30,6 +31,11 @@ import { LessonsService } from '../lessons/lessons.service';
 import { CacheService } from '../cache/cache.service';
 import { LmsNotificationService } from '../common/services/lms-notification.service';
 import axios from 'axios';
+import { DevRevSyncQueue } from '../devrev-sync/devrev-sync.queue';
+import {
+  RequiredCoursesCompletionSummary,
+  requiredCoursesCompletionSummary,
+} from './required-courses.util';
 
 type FinalAssessmentOutcome = 'pass' | 'fail' | 'submitted' | null;
 
@@ -81,6 +87,7 @@ export class TrackingService {
     private readonly enrollmentsService: EnrollmentsService,
     private readonly cacheService: CacheService,
     private readonly lmsNotificationService: LmsNotificationService,
+    @Optional() private readonly devRevSyncQueue?: DevRevSyncQueue,
   ) {}
 
   /**
@@ -194,6 +201,8 @@ export class TrackingService {
 
     // Save the updated course track
     const updatedCourseTrack = await this.courseTrackRepository.save(courseTrack);
+    // DevRev: course_track progress
+    this.devRevSyncQueue?.enqueueLearner(updatedCourseTrack.userId);
 
     // Course can be completed directly through this API too — run the same
     // completion notifications (fire and forget) so the pathway doesn't stay ACTIVE.
@@ -313,6 +322,8 @@ export class TrackingService {
     
     // Save lesson track first
     const savedLessonTrack = await this.lessonTrackRepository.save(lessonTrack);
+    // DevRev: last_activity_at
+    this.devRevSyncQueue?.enqueueLearner(savedLessonTrack.userId);
 
     // Update course and module tracking asynchronously (fire and forget) to avoid blocking response
     // This matches the pattern used in updateProgress for consistency
@@ -485,6 +496,7 @@ export class TrackingService {
         latestTrack.timeSpent = 0;
         
         const savedTracking = await this.lessonTrackRepository.save(latestTrack);
+        this.devRevSyncQueue?.enqueueLearner(savedTracking.userId); // DevRev: last_activity_at
         return savedTracking;
       }
       
@@ -516,7 +528,8 @@ export class TrackingService {
       });
       
       const savedTracking = await this.lessonTrackRepository.save(lessonTrack);
-      
+      this.devRevSyncQueue?.enqueueLearner(savedTracking.userId); // DevRev: last_activity_at
+
       return savedTracking;
     }
   }
@@ -722,6 +735,9 @@ export class TrackingService {
     attempt.updatedBy = userId;
 
     const savedAttempt = await this.lessonTrackRepository.save(attempt);
+    // DevRev: last_activity_at and quiz attempts; incomplete saves skip the
+    // course tracking below, so this is their only hook.
+    this.devRevSyncQueue?.enqueueLearner(savedAttempt.userId);
 
     // Update course and module tracking asynchronously (fire and forget) to avoid blocking response
     // Skip expensive operations for incomplete status - no need to recalculate course completion
@@ -798,6 +814,9 @@ export class TrackingService {
       }
     }
     await this.courseTrackRepository.save(courseTrack);
+    // DevRev: covers learner progress and assessment results from
+    // update-test-progress, which also comes through here.
+    this.devRevSyncQueue?.enqueueLearner(lessonTrack.userId);
 
     // Find and update module tracking if applicable
     // Use lesson from relation if available (loaded in updateProgress), otherwise query
@@ -1207,6 +1226,7 @@ export class TrackingService {
 
       // Save the updated attempt
       const updatedAttempt = await this.lessonTrackRepository.save(lastAttempt);
+      this.devRevSyncQueue?.enqueueLearner(updatedAttempt.userId); // DevRev: last_activity_at
 
       // Attach lesson to attempt to avoid redundant query in async update
       (updatedAttempt as any).lesson = lesson;
@@ -2033,29 +2053,8 @@ export class TrackingService {
   getRequiredCoursesCompletionSummary(
     tracks: Array<{ status: TrackingStatus; noOfLessons: number }>,
     totalCourses: number,
-  ): {
-    completedCourses: number;
-    skippedCourses: number;
-    allRequiredCoursesCompleted: boolean;
-  } {
-    let completedCourses = 0;
-    let skippedCourses = 0;
-    for (const track of tracks) {
-      if (track.status === TrackingStatus.COMPLETED) {
-        completedCourses++;
-      } else if (track.noOfLessons <= 0) {
-        skippedCourses++;
-      }
-    }
-
-    return {
-      completedCourses,
-      skippedCourses,
-      allRequiredCoursesCompleted:
-        totalCourses > 0 &&
-        completedCourses > 0 &&
-        completedCourses + skippedCourses >= totalCourses,
-    };
+  ): RequiredCoursesCompletionSummary {
+    return requiredCoursesCompletionSummary(tracks, totalCourses);
   }
 
   /**

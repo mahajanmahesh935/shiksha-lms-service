@@ -5,6 +5,7 @@ import {
   InternalServerErrorException,
   ConflictException,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
@@ -40,6 +41,7 @@ import {
 import { LessonTrack } from '../tracking/entities/lesson-track.entity';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { CacheConfigService } from '../cache/cache-config.service';
+import { DevRevSyncQueue } from '../devrev-sync/devrev-sync.queue';
 import {
   UsersEnrolledCoursesDto,
   UsersEnrolledCoursesResponseDto,
@@ -69,6 +71,7 @@ export class EnrollmentsService {
     @InjectDataSource()
     private readonly dataSource: DataSource,
     private readonly cacheConfig: CacheConfigService,
+    @Optional() private readonly devRevSyncQueue?: DevRevSyncQueue,
   ) {}
 
   /**
@@ -334,6 +337,9 @@ export class EnrollmentsService {
 
       // Commit the transaction
       await queryRunner.commitTransaction();
+
+      // DevRev: a new cohort/pathway course changes progress (covers enrollByCohort)
+      this.devRevSyncQueue?.enqueueLearner(savedEnrollment.userId);
 
       // Cache the new enrollment and invalidate related caches (best-effort, non-blocking)
       // Cache operations are wrapped to prevent Redis errors from breaking requests
@@ -809,6 +815,8 @@ export class EnrollmentsService {
       // Save updated enrollment
       const updatedEnrollment =
         await this.userEnrollmentRepository.save(enrollment);
+      // DevRev: status changes decide which courses count
+      this.devRevSyncQueue?.enqueueLearner(updatedEnrollment.userId);
 
       // Update cache and invalidate related caches (best-effort, non-blocking)
       // Cache operations are wrapped to prevent Redis errors from breaking requests
@@ -943,6 +951,9 @@ export class EnrollmentsService {
 
       // Commit the transaction
       await queryRunner.commitTransaction();
+
+      // DevRev: the course no longer counts towards progress
+      this.devRevSyncQueue?.enqueueLearner(userId);
 
       // Invalidate all related caches
       await Promise.all([
