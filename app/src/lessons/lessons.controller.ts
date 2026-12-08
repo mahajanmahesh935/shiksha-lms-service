@@ -174,6 +174,25 @@ export class LessonsController {
     );
   }
 
+  @Get('test/:testId/context')
+  @ApiId(API_IDS.GET_LESSON_BY_TEST_ID)
+  @ApiOperation({
+    summary: 'Get the course context of a test (lesson, module, course, cohort)',
+  })
+  @ApiResponse({ status: 200, description: 'Test context retrieved successfully' })
+  @ApiResponse({ status: 404, description: 'Media or lesson not found' })
+  @ApiParam({ name: 'testId', type: String, format: 'uuid' })
+  async getTestContext(
+    @Param('testId', ParseUUIDPipe) testId: string,
+    @TenantOrg() tenantOrg: { tenantId: string; organisationId: string },
+  ) {
+    return this.lessonsService.findTestContext(
+      testId,
+      tenantOrg.tenantId,
+      tenantOrg.organisationId,
+    );
+  }
+
   @Patch(':lessonId')
   @ApiId(API_IDS.UPDATE_LESSON)
   @ApiOperation({ summary: 'Update a lesson' })

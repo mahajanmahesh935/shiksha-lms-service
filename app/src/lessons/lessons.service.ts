@@ -34,6 +34,24 @@ import { SearchLessonDto } from './dto/search-lesson.dto';
 import { v4 as uuidv4 } from 'uuid';
 import { RecalculateProgressQueueService } from '../tracking/recalculate-progress-queue.service';
 
+/** Where a test sits in the LMS: GET /lessons/test/:testId/context. */
+export interface TestContext {
+  testId: string;
+  lessonId: string;
+  courseId: string;
+  courseTitle: string;
+  moduleId: string | null;
+  moduleTitle: string | null;
+  /** course.params.cohortId; null for courses without a cohort (e.g. ELP/pathway). */
+  cohortId: string | null;
+  /**
+   * Always false for now: the LMS stores no marker for a cohort's final
+   * assessment (no lesson format/subFormat, lesson, module or course param
+   * identifies it).
+   */
+  isFinalAssessment: boolean;
+}
+
 @Injectable()
 export class LessonsService {
   private readonly logger = new Logger(LessonsService.name);
@@ -674,6 +692,110 @@ export class LessonsService {
     } catch (error) {
       this.logger.error(
         `Error finding lesson by test ID: ${error.message}`,
+        error.stack,
+      );
+      if (error instanceof NotFoundException) {
+        throw error;
+      }
+      throw new InternalServerErrorException(
+        RESPONSE_MESSAGES.ERROR.ERROR_RETRIEVING_LESSONS,
+      );
+    }
+  }
+
+  /**
+   * The course context of a test, for the assessment service's DevRev sync:
+   * its lesson, module (shown to learners as the week/unit), course and the
+   * course's cohort. Same lookup as findByTestId (media with source = testId,
+   * then its lesson), cached under its own key.
+   * @param testId The test ID (media source)
+   * @param tenantId The tenant ID for data isolation
+   * @param organisationId The organization ID for data isolation
+   */
+  async findTestContext(
+    testId: string,
+    tenantId: string,
+    organisationId: string,
+  ): Promise<TestContext> {
+    try {
+      const cacheKey = this.cacheConfig.getLessonTestContextKey(
+        testId,
+        tenantId,
+        organisationId,
+      );
+      const cached = await this.cacheService.get<TestContext>(cacheKey);
+      if (cached) {
+        return cached;
+      }
+
+      const media = await this.mediaRepository.findOne({
+        where: {
+          source: testId,
+          status: Not(MediaStatus.ARCHIVED),
+          tenantId: tenantId,
+          organisationId: organisationId,
+        },
+      });
+
+      if (!media) {
+        throw new NotFoundException(RESPONSE_MESSAGES.ERROR.MEDIA_NOT_FOUND);
+      }
+
+      const lessons = await this.lessonRepository
+        .createQueryBuilder('lesson')
+        .leftJoinAndSelect('lesson.course', 'course')
+        .leftJoinAndSelect('lesson.module', 'module')
+        .select([
+          'lesson.lessonId',
+          'lesson.ordering',
+          'module.moduleId',
+          'module.title',
+          'course.courseId',
+          'course.title',
+          'course.params',
+        ])
+        .where('lesson.mediaId = :mediaId', { mediaId: media.mediaId })
+        .andWhere('lesson.status != :status', { status: LessonStatus.ARCHIVED })
+        .andWhere('lesson.tenantId = :tenantId', { tenantId })
+        .andWhere('lesson.organisationId = :organisationId', { organisationId })
+        .orderBy('lesson.ordering', 'ASC')
+        .getMany();
+
+      const lesson = lessons[0];
+      if (!lesson) {
+        throw new NotFoundException(RESPONSE_MESSAGES.ERROR.LESSON_NOT_FOUND);
+      }
+      if (lessons.length > 1) {
+        this.logger.warn(
+          `Test ${testId} is used by ${lessons.length} active lessons; using the first by ordering`,
+        );
+      }
+
+      const cohortId = lesson.course?.params?.cohortId;
+      const context: TestContext = {
+        testId,
+        lessonId: lesson.lessonId,
+        courseId: lesson.course?.courseId ?? null,
+        courseTitle: lesson.course?.title ?? null,
+        moduleId: lesson.module?.moduleId ?? null,
+        moduleTitle: lesson.module?.title ?? null,
+        cohortId:
+          cohortId === undefined || cohortId === null || cohortId === ''
+            ? null
+            : String(cohortId),
+        isFinalAssessment: false,
+      };
+
+      await this.cacheService.set(
+        cacheKey,
+        context,
+        this.cacheConfig.LESSON_TEST_CONTEXT_TTL,
+      );
+
+      return context;
+    } catch (error) {
+      this.logger.error(
+        `Error finding test context for test ${testId}: ${error.message}`,
         error.stack,
       );
       if (error instanceof NotFoundException) {
