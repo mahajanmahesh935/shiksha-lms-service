@@ -17,6 +17,12 @@ export class CacheConfigService {
   LESSON_TTL = 1800; // 30 minutes
   ENROLLMENT_TTL = 1800; // 30 minutes
   USER_PROGRESS_TTL = 300; // 5 minutes
+  /**
+   * Test context (GET /lessons/test/:testId/context). Short because nothing
+   * invalidates it on lesson, module or course changes, like the
+   * lesson-by-test cache it sits next to.
+   */
+  readonly LESSON_TEST_CONTEXT_TTL = 600; // 10 minutes
 
   constructor(private configService: ConfigService) {
     // Override TTLs from config if available
@@ -129,6 +135,10 @@ export class CacheConfigService {
 
   getLessonByTestPattern(testId: string, tenantId: string, organisationId: string): string {
     return `${this.LESSON_PREFIX}test:${testId}:${tenantId}:${organisationId}`;
+  }
+
+  getLessonTestContextKey(testId: string, tenantId: string, organisationId: string): string {
+    return `${this.LESSON_PREFIX}test-context:${testId}:${tenantId}:${organisationId}`;
   }
 
   // Enrollment-related methods

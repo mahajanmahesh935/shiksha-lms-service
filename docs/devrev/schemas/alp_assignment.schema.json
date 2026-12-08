@@ -86,13 +86,13 @@
     },
     {
       "name": "week",
-      "field_type": "int",
+      "field_type": "tokens",
       "is_filterable": true,
       "ui": {
         "display_name": "Week",
         "group_name": "Assignment"
       },
-      "description": "Programme week the assignment belongs to (the module's position in the course), 1 to 5."
+      "description": "Week (module) the assignment belongs to: the title of the LMS module that contains it, as learners see it (modules are shown as weeks/units)."
     },
     {
       "name": "question_count",
