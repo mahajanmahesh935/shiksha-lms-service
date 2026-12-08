@@ -201,7 +201,7 @@ export class TrackingService {
 
     // Save the updated course track
     const updatedCourseTrack = await this.courseTrackRepository.save(courseTrack);
-    // DevRev: alp_enrollment / elp_pathway progress
+    // DevRev: course_track progress
     this.devRevSyncQueue?.enqueueLearner(updatedCourseTrack.userId);
 
     // Course can be completed directly through this API too — run the same

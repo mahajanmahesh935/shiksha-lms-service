@@ -1,27 +1,33 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { DevRevApiError } from './devrev.client';
-import { enrollmentKeys, pathwayKeys } from './devrev-keys';
+import { courseKeys, courseTrackKeys } from './devrev-keys';
 import {
   DevRevRecordService,
   ParentMissingError,
 } from './devrev-record.service';
 import { DevRevSyncConfig } from './devrev-sync.config';
-import { DevRevLeafType } from './entities/devrev-sync.entity';
-import { LearnerSourceLoader } from './learner-source.loader';
+import { DevRevLeafType, NO_USER_ID } from './entities/devrev-sync.entity';
+import { LearnerCourse, LearnerSourceLoader } from './learner-source.loader';
 import {
-  buildAlpEnrollment,
-  buildElpPathway,
-  enrollmentTitle,
-  pathwayTitle,
+  CourseSource,
+  buildCourse,
+  buildCourseTrack,
+  courseTitle,
+  courseTrackTitle,
 } from './lms-payloads';
-import { PathwayKeyError, PathwayKeyResolver } from './pathway-key.resolver';
 
 export interface LearnerSyncResult {
   userId: string;
   outcome: 'synced' | 'skipped';
   reason?: string;
-  enrollments: number;
-  pathways: number;
+  courses: number;
+  courseTracks: number;
+}
+
+export interface CourseSyncResult {
+  courseId: string;
+  outcome: 'synced' | 'skipped';
+  reason?: string;
 }
 
 /**
@@ -42,12 +48,23 @@ export class LearnerSyncError extends Error {
   }
 }
 
+/** Whether retrying can fix this failure (DevRev says for its own errors). */
+const isRetryable = (error: unknown): boolean =>
+  error instanceof DevRevApiError ? error.retryable : true;
+
 /**
- * Syncs one learner's LMS data: one alp_enrollment per cohort and one
- * elp_pathway per pathway the learner has courses in. Each carries the
- * DevRev IDs of its parents (rev_user, aspire_cohort), which the user
- * service owns; a record is never written without them. Reads current state
- * every time, so repeated or late jobs converge on the same result.
+ * Writes the LMS's DevRev records:
+ *
+ * - syncLearner: for every course a learner is enrolled in, the
+ *   aspire_course record (created if DevRev doesn't have it yet, updated if
+ *   it changed), then their aspire_course_track, which references the course,
+ *   the learner's Rev User and, for ALP, the aspire_cohort.
+ * - syncCourse: one aspire_course on its own, when the course is created,
+ *   changed, reordered, unpublished or deleted in the LMS.
+ *
+ * Rev Users and aspire_cohort records belong to the user service; a record
+ * that needs one waits until it exists. Reads current state every time, so
+ * repeated or late jobs converge on the same result.
  */
 @Injectable()
 export class LearnerSyncService {
@@ -57,7 +74,6 @@ export class LearnerSyncService {
     private readonly config: DevRevSyncConfig,
     private readonly loader: LearnerSourceLoader,
     private readonly records: DevRevRecordService,
-    private readonly pathways: PathwayKeyResolver,
   ) {}
 
   async syncLearner(userId: string): Promise<LearnerSyncResult> {
@@ -65,121 +81,179 @@ export class LearnerSyncService {
       userId,
       outcome: 'skipped',
       reason,
-      enrollments: 0,
-      pathways: 0,
+      courses: 0,
+      courseTracks: 0,
     });
 
     if (!this.config.canRun) return skipped('sync disabled');
 
     const snapshot = await this.loader.load(userId);
-    const cohorts = this.config.syncAlpEnrollment
-      ? snapshot.cohorts.filter((c) => this.config.isCohortAllowed(c.cohortId))
-      : [];
-    // ELP is not cohort-based, so a cohort allowlist (phased rollout) holds
-    // pathways back too.
-    const pathways =
-      this.config.syncElpPathway && this.config.cohortAllowlist.size === 0
-        ? snapshot.pathways
-        : [];
-    if (cohorts.length === 0 && pathways.length === 0) {
+    const courses = snapshot.courses.filter((c) =>
+      this.config.isCourseAllowed(c.course),
+    );
+    if (courses.length === 0) {
       return skipped('no cohort or pathway courses to sync');
     }
 
-    // Every record references the Rev User.
-    let revUserId: string;
+    const failures: unknown[] = [];
+    const cohorts = new CohortCache(this.records);
+
+    // Courses first: a course track needs its course's DevRev ID. They don't
+    // depend on the learner, so they go even if the Rev User is missing.
+    const written = new Map<string, { courseId: string; cohortId?: string }>();
+    for (const { course } of courses) {
+      try {
+        const cohortId = await cohorts.get(course);
+        const courseId = await this.upsertCourse(course, cohortId);
+        written.set(course.courseId, { courseId, cohortId });
+      } catch (error) {
+        failures.push(error);
+        // Keep a FAILED row under the learner so retry-failed picks them up.
+        if (isRetryable(error)) {
+          await this.markTrackWaiting(userId, course, error);
+        }
+      }
+    }
+
+    let revUserId: string | null = null;
     try {
       revUserId = await this.records.resolveRevUser(userId);
     } catch (error) {
       if (error instanceof ParentMissingError) {
-        for (const cohort of cohorts) {
-          await this.records.markWaiting(
-            DevRevLeafType.ALP_ENROLLMENT,
-            enrollmentKeys(userId, cohort.cohortId).externalId,
-            userId,
-            cohort.cohortId,
-            null,
-            `waiting for parent: ${error.message}`,
-          );
+        for (const { course } of courses) {
+          await this.markTrackWaiting(userId, course, error);
         }
       }
-      throw this.combine(userId, [error]);
+      failures.push(error);
     }
 
-    const failures: unknown[] = [];
-
-    for (const cohort of cohorts) {
-      const keys = enrollmentKeys(userId, cohort.cohortId);
-      try {
-        const cohortDevrevId = await this.records.resolveCohort(
-          cohort.cohortId,
-        );
-        await this.records.upsertCustomObject({
-          leafType: DevRevLeafType.ALP_ENROLLMENT,
-          uniqueKey: keys.uniqueKey,
-          externalId: keys.externalId,
-          title: enrollmentTitle(userId, cohort.cohortId),
-          fields: buildAlpEnrollment(
-            userId,
-            cohort,
-            { revUserId, cohortId: cohortDevrevId },
-            this.config.finalAssessmentPassPercent,
-          ),
-          userId,
-          cohortId: cohort.cohortId,
-        });
-      } catch (error) {
-        if (error instanceof ParentMissingError) {
-          await this.records.markWaiting(
-            DevRevLeafType.ALP_ENROLLMENT,
-            keys.externalId,
-            userId,
-            cohort.cohortId,
-            null,
-            `waiting for parent: ${error.message}`,
-          );
+    let tracks = 0;
+    if (revUserId) {
+      for (const item of courses) {
+        const refs = written.get(item.course.courseId);
+        if (!refs) continue; // its course failed; already counted
+        try {
+          await this.upsertCourseTrack(item, { revUserId, ...refs });
+          tracks += 1;
+        } catch (error) {
+          failures.push(error);
         }
-        failures.push(error);
       }
     }
 
-    for (const pathway of pathways) {
-      try {
-        const info = await this.pathways.resolve(
-          pathway.pathwayId,
-          pathway.tenantId,
-        );
-        const keys = pathwayKeys(userId, info.key);
-        await this.records.upsertCustomObject({
-          leafType: DevRevLeafType.ELP_PATHWAY,
-          uniqueKey: keys.uniqueKey,
-          externalId: keys.externalId,
-          title: pathwayTitle(userId, info.name),
-          fields: buildElpPathway(userId, info.key, pathway, { revUserId }),
-          userId,
-          pathwayId: pathway.pathwayId,
-        });
-      } catch (error) {
-        if (error instanceof PathwayKeyError) {
-          this.logger.warn(`learner ${userId}: ${error.message}`);
-        }
-        failures.push(error);
-      }
-    }
-
-    if (failures.length > 0) throw this.combine(userId, failures);
+    if (failures.length > 0) throw this.combine(`learner ${userId}`, failures);
 
     this.logger.log(
-      `learner ${userId} synced: enrollments=${cohorts.length}, pathways=${pathways.length}`,
+      `learner ${userId} synced: courses=${written.size}, course_tracks=${tracks}`,
     );
     return {
       userId,
       outcome: 'synced',
-      enrollments: cohorts.length,
-      pathways: pathways.length,
+      courses: written.size,
+      courseTracks: tracks,
     };
   }
 
-  private combine(userId: string, failures: unknown[]): LearnerSyncError {
+  /**
+   * One course on its own. An unpublished or deleted course that was synced
+   * before becomes status Unpublished; one that never was is left out.
+   */
+  async syncCourse(courseId: string): Promise<CourseSyncResult> {
+    const skipped = (reason: string): CourseSyncResult => ({
+      courseId,
+      outcome: 'skipped',
+      reason,
+    });
+    if (!this.config.canRun) return skipped('sync disabled');
+
+    const course = await this.loader.loadCourse(courseId);
+    if (!course) return skipped('not a cohort or pathway course');
+    if (!this.config.isCourseAllowed(course)) {
+      return skipped('cohort not in DEVREV_SYNC_COHORT_ALLOWLIST');
+    }
+    if (
+      !course.active &&
+      !(await this.records.wasSynced(
+        DevRevLeafType.COURSE,
+        courseKeys(courseId).externalId,
+      ))
+    ) {
+      return skipped('unpublished and never synced');
+    }
+
+    try {
+      const cohortId = await new CohortCache(this.records).get(course);
+      await this.upsertCourse(course, cohortId);
+    } catch (error) {
+      if (error instanceof ParentMissingError) {
+        await this.records.markWaiting(
+          DevRevLeafType.COURSE,
+          courseKeys(courseId).externalId,
+          NO_USER_ID,
+          course,
+          `waiting for parent: ${error.message}`,
+        );
+      }
+      throw this.combine(`course ${courseId}`, [error]);
+    }
+    this.logger.log(
+      `course ${courseId} synced (${course.active ? 'Active' : 'Unpublished'})`,
+    );
+    return { courseId, outcome: 'synced' };
+  }
+
+  private async upsertCourse(
+    course: CourseSource,
+    cohortDevrevId: string | undefined,
+  ): Promise<string> {
+    const keys = courseKeys(course.courseId);
+    const { devrevId } = await this.records.upsertCustomObject({
+      leafType: DevRevLeafType.COURSE,
+      uniqueKey: keys.uniqueKey,
+      externalId: keys.externalId,
+      title: courseTitle(course),
+      fields: buildCourse(course, { cohortId: cohortDevrevId }),
+      userId: NO_USER_ID,
+      cohortId: course.cohortId,
+      pathwayId: course.pathwayId,
+      courseId: course.courseId,
+    });
+    return devrevId;
+  }
+
+  private async upsertCourseTrack(
+    { course, track }: LearnerCourse,
+    refs: { revUserId: string; courseId: string; cohortId?: string },
+  ): Promise<void> {
+    const keys = courseTrackKeys(track.userId, course.courseId);
+    await this.records.upsertCustomObject({
+      leafType: DevRevLeafType.COURSE_TRACK,
+      uniqueKey: keys.uniqueKey,
+      externalId: keys.externalId,
+      title: courseTrackTitle(course, track),
+      fields: buildCourseTrack(course, track, refs),
+      userId: track.userId,
+      cohortId: course.cohortId,
+      pathwayId: course.pathwayId,
+      courseId: course.courseId,
+    });
+  }
+
+  private markTrackWaiting(
+    userId: string,
+    course: CourseSource,
+    error: unknown,
+  ): Promise<void> {
+    return this.records.markWaiting(
+      DevRevLeafType.COURSE_TRACK,
+      courseTrackKeys(userId, course.courseId).externalId,
+      userId,
+      course,
+      `waiting for parent: ${(error as Error)?.message ?? String(error)}`,
+    );
+  }
+
+  private combine(what: string, failures: unknown[]): LearnerSyncError {
     const apiErrors = failures.filter(
       (f): f is DevRevApiError => f instanceof DevRevApiError,
     );
@@ -193,10 +267,28 @@ export class LearnerSyncService {
     const rateLimited = apiErrors.some((e) => e.isRateLimited);
     const messages = failures.map((f) => (f as Error)?.message ?? String(f));
     return new LearnerSyncError(
-      `learner ${userId}: ${failures.length} record(s) failed: ${messages.join('; ')}`,
+      `${what}: ${failures.length} record(s) failed: ${messages.join('; ')}`,
       retryable,
       retryAfterMs,
       rateLimited ? retryAfterMs : null,
     );
+  }
+}
+
+/** aspire_cohort DevRev IDs for one job; each cohort is looked up once. */
+class CohortCache {
+  private readonly ids = new Map<string, Promise<string>>();
+
+  constructor(private readonly records: DevRevRecordService) {}
+
+  /** The course's aspire_cohort DevRev ID; undefined for ELP courses. */
+  get(course: CourseSource): Promise<string | undefined> {
+    if (!course.cohortId) return Promise.resolve(undefined);
+    let id = this.ids.get(course.cohortId);
+    if (!id) {
+      id = this.records.resolveCohort(course.cohortId);
+      this.ids.set(course.cohortId, id);
+    }
+    return id;
   }
 }

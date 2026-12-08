@@ -273,10 +273,11 @@ export class RecalculateProgressQueueService extends WorkerHost {
 
       await this.jobRepo.update(jobId, { status: JobStatus.COMPLETED });
 
-      // DevRev: lesson counts changed for every learner in the course.
+      // DevRev: total_lessons changed on the course and for every learner in it.
       // Best effort: a sync problem must not fail the recalculation job.
       if (this.devRevSyncQueue?.isRunning && this.devRevLoader) {
         try {
+          this.devRevSyncQueue.enqueueCourse(courseId);
           const userIds = await this.devRevLoader.userIdsInCourse(courseId);
           await this.devRevSyncQueue.enqueueLearners(userIds);
         } catch (devRevError) {

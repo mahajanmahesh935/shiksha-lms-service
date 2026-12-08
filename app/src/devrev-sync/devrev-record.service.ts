@@ -22,17 +22,22 @@ import {
   toCustomFields,
 } from './lms-payloads';
 
-export interface CustomObjectUpsert {
+/** Which cohort, pathway and course a DevRevSync row belongs to, for /status and resync. */
+export interface RowScope {
+  cohortId?: string | null;
+  pathwayId?: string | null;
+  courseId?: string | null;
+}
+
+export interface CustomObjectUpsert extends RowScope {
   leafType: DevRevLeafType;
   uniqueKey: string;
   /** Our key, stored in DevRevSync and sent as tnt__external_id. */
   externalId: string;
-  /** Sent only when the LMS creates the record; the user service owns it after that. */
   title: string;
   fields: FieldMap;
+  /** The learner; NO_USER_ID for course records. */
   userId: string;
-  cohortId?: string | null;
-  pathwayId?: string | null;
 }
 
 /** A record written (or found) in DevRev: its row and DevRev ID. */
@@ -43,8 +48,9 @@ export interface SyncedRecord {
 }
 
 /**
- * A record's parent isn't in DevRev and DEVREV_SYNC_CREATE_PARENTS is off.
- * Retryable: the user service's own sync is expected to create it.
+ * A parent the user service owns (Rev User, aspire_cohort) isn't in DevRev
+ * and DEVREV_SYNC_CREATE_PARENTS is off. Retryable: the user service's own
+ * sync is expected to create it.
  */
 export class ParentMissingError extends Error {
   readonly retryable = true;
@@ -74,11 +80,8 @@ function requireId(response: any, what: string): string {
 /**
  * Writes single DevRev records and keeps DevRevSync in step with them.
  * Every method is safe to repeat: creates carry a unique_key, and Rev Users
- * are found by external_ref.
- *
- * The LMS shares alp_enrollment and elp_pathway records with the user
- * service, each writing its own fields. An update sends only the LMS fields,
- * which DevRev merges into the record; the title is left alone.
+ * are found by external_ref. The LMS owns aspire_course and
+ * aspire_course_track records, so updates send the title and every field.
  */
 @Injectable()
 export class DevRevRecordService {
@@ -92,27 +95,27 @@ export class DevRevRecordService {
   ) {}
 
   /**
-   * Create or update one custom object by unique_key. A conflicting create
-   * means the record exists (usually created by the user service): it is
-   * found by tnt__external_id and updated.
+   * Create or update one custom object by unique_key. It is looked up by
+   * tnt__external_id first; a conflicting create means another job created
+   * it meanwhile, so it is found again and updated.
    */
   async upsertCustomObject(input: CustomObjectUpsert): Promise<SyncedRecord> {
     const row = await this.findOrNewRow(
       input.leafType,
       input.externalId,
       input.userId,
-      input.cohortId ?? null,
-      input.pathwayId ?? null,
+      input,
     );
     row.uniqueKey = input.uniqueKey;
 
     const customFields = toCustomFields(input.fields);
-    const hash = payloadHash({ customFields });
+    const hash = payloadHash({ title: input.title, customFields });
     if (this.isUnchanged(row, hash)) return { row, devrevId: row.devrevId! };
 
     const update = async (id: string) => {
       await this.client.post('custom-objects.update', {
         id,
+        title: input.title,
         custom_schema_spec: TENANT_FRAGMENT,
         custom_fields: customFields,
       });
@@ -131,7 +134,7 @@ export class DevRevRecordService {
         }
       }
 
-      // The user service usually creates the record first; look before creating.
+      // Not stored yet (new row, or a lost ID): look before creating.
       const existingId = await this.findCustomObjectId(
         input.leafType,
         input.externalId,
@@ -152,7 +155,7 @@ export class DevRevRecordService {
         if (!(error instanceof DevRevApiError) || !error.isConflict)
           throw error;
       }
-      // Created by the user service in the meantime.
+      // Created by another job in the meantime.
       const createdId = await this.findCustomObjectId(
         input.leafType,
         input.externalId,
@@ -190,11 +193,13 @@ export class DevRevRecordService {
         DevRevLeafType.REV_USER,
         externalId,
         userId,
-        null,
         found,
       );
       return found;
     }
+    // Dry-run lookups always come back empty, so a missing parent says nothing
+    // there: use a placeholder so the record payloads still get logged.
+    if (this.config.dryRun) return `don:dry-run:rev_user:${userId}`;
     if (!this.config.createParents) {
       throw new ParentMissingError(DevRevLeafType.REV_USER, userId);
     }
@@ -210,7 +215,6 @@ export class DevRevRecordService {
       DevRevLeafType.REV_USER,
       externalId,
       userId,
-      null,
       created,
     );
     this.logger.log(`rev_user ${userId}: created with key fields only`);
@@ -231,21 +235,26 @@ export class DevRevRecordService {
     );
     if (row?.devrevId) return row.devrevId;
 
+    const remember = (id: string) =>
+      this.rememberId(
+        row,
+        DevRevLeafType.ASPIRE_COHORT,
+        keys.externalId,
+        NO_USER_ID,
+        id,
+        { cohortId },
+      );
+
     const found = await this.findCustomObjectId(
       DevRevLeafType.ASPIRE_COHORT,
       keys.externalId,
     );
     if (found) {
-      await this.rememberId(
-        row,
-        DevRevLeafType.ASPIRE_COHORT,
-        keys.externalId,
-        NO_USER_ID,
-        cohortId,
-        found,
-      );
+      await remember(found);
       return found;
     }
+    // Dry-run lookups always come back empty: use a placeholder.
+    if (this.config.dryRun) return `don:dry-run:aspire_cohort:${cohortId}`;
     if (!this.config.createParents) {
       throw new ParentMissingError(DevRevLeafType.ASPIRE_COHORT, cohortId);
     }
@@ -271,16 +280,20 @@ export class DevRevRecordService {
       if (!existing) throw error;
       created = existing;
     }
-    await this.rememberId(
-      row,
-      DevRevLeafType.ASPIRE_COHORT,
-      keys.externalId,
-      NO_USER_ID,
-      cohortId,
-      created,
-    );
+    await remember(created);
     this.logger.log(`aspire_cohort ${cohortId}: created with key fields only`);
     return created;
+  }
+
+  /**
+   * Whether this record was ever written to DevRev. An unpublished course
+   * that never was is left out rather than created as Unpublished.
+   */
+  async wasSynced(
+    leafType: DevRevLeafType,
+    externalId: string,
+  ): Promise<boolean> {
+    return !!(await this.findRow(leafType, externalId))?.devrevId;
   }
 
   /** Records that a record could not be written yet, for /status and retry-failed. */
@@ -288,37 +301,42 @@ export class DevRevRecordService {
     leafType: DevRevLeafType,
     externalId: string,
     userId: string,
-    cohortId: string | null,
-    pathwayId: string | null,
+    scope: RowScope,
     reason: string,
   ): Promise<void> {
-    const row = await this.findOrNewRow(
-      leafType,
-      externalId,
-      userId,
-      cohortId,
-      pathwayId,
-    );
+    const row = await this.findOrNewRow(leafType, externalId, userId, scope);
     row.status = DevRevSyncStatus.FAILED;
     row.attempts = (row.attempts ?? 0) + 1;
     row.lastError = reason.slice(0, 2000);
     await this.syncRepository.save(row);
   }
 
-  /** Mark these learners' records so the next sync re-sends them in full. */
-  async markForResync(userIds: string[]): Promise<number> {
-    if (userIds.length === 0) return 0;
+  /**
+   * Mark records so the next sync re-sends them in full: these learners'
+   * course_track records, and the course records of a cohort, pathway or
+   * course being resynced.
+   */
+  async markForResync(
+    userIds: string[],
+    courses: RowScope | null = null,
+  ): Promise<number> {
+    const reset = { payloadHash: null, status: DevRevSyncStatus.PENDING };
     let affected = 0;
     for (let i = 0; i < userIds.length; i += 1000) {
       const result = await this.syncRepository.update(
         {
           userId: In(userIds.slice(i, i + 1000)),
-          leafType: In([
-            DevRevLeafType.ALP_ENROLLMENT,
-            DevRevLeafType.ELP_PATHWAY,
-          ]),
+          leafType: DevRevLeafType.COURSE_TRACK,
         },
-        { payloadHash: null, status: DevRevSyncStatus.PENDING },
+        reset,
+      );
+      affected += result.affected ?? 0;
+    }
+    const scope = Object.entries(courses ?? {}).filter(([, v]) => !!v);
+    if (scope.length > 0) {
+      const result = await this.syncRepository.update(
+        { leafType: DevRevLeafType.COURSE, ...Object.fromEntries(scope) },
+        reset,
       );
       affected += result.affected ?? 0;
     }
@@ -339,6 +357,26 @@ export class DevRevRecordService {
       },
     });
     return [...new Set(rows.map((r) => r.userId))];
+  }
+
+  /**
+   * Courses with a FAILED aspire_course record still within
+   * AUTO_RETRY_ROUNDS, for course jobs (which have no learner).
+   */
+  async courseIdsToRetry(): Promise<string[]> {
+    const rows = await this.syncRepository.find({
+      select: ['courseId'],
+      where: {
+        leafType: DevRevLeafType.COURSE,
+        status: DevRevSyncStatus.FAILED,
+        attempts: LessThan(this.config.maxAttempts * (1 + AUTO_RETRY_ROUNDS)),
+      },
+    });
+    return [
+      ...new Set(
+        rows.map((r) => r.courseId).filter((id): id is string => !!id),
+      ),
+    ];
   }
 
   private async findRevUserId(userId: string): Promise<string | undefined> {
@@ -365,13 +403,12 @@ export class DevRevRecordService {
     leafType: DevRevLeafType,
     externalId: string,
     userId: string,
-    cohortId: string | null,
     devrevId: string,
+    scope: RowScope = {},
   ): Promise<void> {
     if (this.config.dryRun) return;
     const target =
-      row ??
-      (await this.findOrNewRow(leafType, externalId, userId, cohortId, null));
+      row ?? (await this.findOrNewRow(leafType, externalId, userId, scope));
     target.devrevId = devrevId;
     target.status = DevRevSyncStatus.SYNCED;
     target.lastSyncedAt = new Date();
@@ -389,21 +426,22 @@ export class DevRevRecordService {
     leafType: DevRevLeafType,
     externalId: string,
     userId: string,
-    cohortId: string | null,
-    pathwayId: string | null,
+    scope: RowScope,
   ): Promise<DevRevSync> {
     const existing = await this.findRow(leafType, externalId);
     if (existing) {
-      existing.cohortId = cohortId ?? existing.cohortId;
-      existing.pathwayId = pathwayId ?? existing.pathwayId;
+      existing.cohortId = scope.cohortId ?? existing.cohortId;
+      existing.pathwayId = scope.pathwayId ?? existing.pathwayId;
+      existing.courseId = scope.courseId ?? existing.courseId;
       return existing;
     }
     return this.syncRepository.create({
       leafType,
       externalId,
       userId,
-      cohortId,
-      pathwayId,
+      cohortId: scope.cohortId ?? null,
+      pathwayId: scope.pathwayId ?? null,
+      courseId: scope.courseId ?? null,
       status: DevRevSyncStatus.PENDING,
       attempts: 0,
     });

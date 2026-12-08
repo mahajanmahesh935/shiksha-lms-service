@@ -1,10 +1,10 @@
 import { DevRevLeafType } from './entities/devrev-sync.entity';
 
 /**
- * DevRev keys. These MUST match user-microservice/src/devrev-sync/devrev-keys.ts
- * exactly: the user service and the LMS write different fields of the same
- * alp_enrollment and elp_pathway records, and find them by these keys. Parts
- * are IDs, never names. Keys can't change once records exist.
+ * DevRev keys. Parts are IDs, never names, and keys can't change once
+ * records exist. The Rev User and aspire_cohort keys MUST match
+ * user-microservice/src/devrev-sync/devrev-keys.ts: the user service creates
+ * those records and the LMS finds them by these keys.
  */
 export interface DevRevKeys {
   /** Our key, stored in DevRevSync.externalId and sent as tnt__external_id. */
@@ -16,8 +16,8 @@ export interface DevRevKeys {
 const UNIQUE_KEY_PREFIX: Record<DevRevLeafType, string | null> = {
   [DevRevLeafType.REV_USER]: null,
   [DevRevLeafType.ASPIRE_COHORT]: 'COHT',
-  [DevRevLeafType.ALP_ENROLLMENT]: 'ALPE',
-  [DevRevLeafType.ELP_PATHWAY]: 'ELPP',
+  [DevRevLeafType.COURSE]: 'CRSE',
+  [DevRevLeafType.COURSE_TRACK]: 'CRST',
 };
 
 export function devrevKeys(
@@ -48,10 +48,10 @@ export const revUserKeys = (userId: string) =>
 export const cohortKeys = (cohortId: string) =>
   customObjectKeys(DevRevLeafType.ASPIRE_COHORT, cohortId);
 
-/** ALPE:{userId}:{cohortId} */
-export const enrollmentKeys = (userId: string, cohortId: string) =>
-  customObjectKeys(DevRevLeafType.ALP_ENROLLMENT, userId, cohortId);
+/** CRSE:{courseId}; external_id = course_id = courseId. */
+export const courseKeys = (courseId: string) =>
+  customObjectKeys(DevRevLeafType.COURSE, courseId);
 
-/** ELPP:{userId}:{pathways.key} */
-export const pathwayKeys = (userId: string, pathwayKey: string) =>
-  customObjectKeys(DevRevLeafType.ELP_PATHWAY, userId, pathwayKey);
+/** CRST:{userId}:{courseId} */
+export const courseTrackKeys = (userId: string, courseId: string) =>
+  customObjectKeys(DevRevLeafType.COURSE_TRACK, userId, courseId);

@@ -13,9 +13,8 @@ export interface RequiredCoursesCompletionSummary {
 /**
  * Shared rule for "are all required courses in a set completed". Used by the
  * pathway-completion gate (TrackingService.getPathwayCompletionStatus), the
- * completion popup flag (AspireLeaderService.getAggregatedCourses) and the
- * DevRev sync (alp_enrollment.required_modules_complete), so they can never
- * disagree.
+ * completion popup flag (AspireLeaderService.getAggregatedCourses), so they
+ * can never disagree.
  *
  * - A COMPLETED track counts as completed.
  * - A track with noOfLessons = 0 (no published lesson with considerForPassing = true)

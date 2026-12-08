@@ -22,15 +22,15 @@ export enum DevRevSyncStatus {
 }
 
 /**
- * DevRev record types. The LMS writes alp_enrollment and elp_pathway; it only
- * looks up rev_user and aspire_cohort, which the user service owns, to fill
- * the reference fields.
+ * DevRev record types. The LMS owns aspire_course and aspire_course_track; it
+ * only looks up rev_user and aspire_cohort, which the user service owns, to
+ * fill the reference fields.
  */
 export enum DevRevLeafType {
   REV_USER = 'rev_user',
   ASPIRE_COHORT = 'aspire_cohort',
-  ALP_ENROLLMENT = 'alp_enrollment',
-  ELP_PATHWAY = 'elp_pathway',
+  COURSE = 'aspire_course',
+  COURSE_TRACK = 'aspire_course_track',
 }
 
 /**
@@ -51,6 +51,7 @@ export enum DevRevLeafType {
  *     "userId"        uuid NOT NULL,
  *     "cohortId"      uuid,
  *     "pathwayId"     uuid,
+ *     "courseId"      uuid,
  *     "payloadHash"   varchar(64),
  *     "status"        varchar(16) NOT NULL DEFAULT 'PENDING',
  *     "attempts"      integer NOT NULL DEFAULT 0,
@@ -63,6 +64,7 @@ export enum DevRevLeafType {
  *   CREATE INDEX IF NOT EXISTS idx_devrev_sync_status ON public."DevRevSync" ("status", "updatedAt");
  *   CREATE INDEX IF NOT EXISTS idx_devrev_sync_user   ON public."DevRevSync" ("userId");
  *   CREATE INDEX IF NOT EXISTS idx_devrev_sync_cohort ON public."DevRevSync" ("cohortId");
+ *   CREATE INDEX IF NOT EXISTS idx_devrev_sync_course ON public."DevRevSync" ("courseId");
  */
 @Entity('DevRevSync')
 @Index('uq_devrev_sync_key', ['leafType', 'externalId'], { unique: true })
@@ -73,7 +75,7 @@ export class DevRevSync {
   @Column({ type: 'varchar', length: 64 })
   leafType: DevRevLeafType;
 
-  /** Our key (devrev-keys.ts): userId, cohortId, "{userId}:{cohortId}" or "{userId}:{pathwayKey}". */
+  /** Our key (devrev-keys.ts): userId, cohortId, courseId or "{userId}:{courseId}". */
   @Column({ type: 'varchar', length: 255 })
   externalId: string;
 
@@ -84,16 +86,21 @@ export class DevRevSync {
   @Column({ type: 'varchar', length: 255, nullable: true })
   devrevId: string | null;
 
-  /** The learner; NO_USER_ID for aspire_cohort rows. */
+  /** The learner; NO_USER_ID for course and cohort rows. */
   @Column({ type: 'uuid' })
   userId: string;
 
+  /** course.params.cohortId of the course (ALP). */
   @Column({ type: 'uuid', nullable: true })
   cohortId: string | null;
 
-  /** user-service pathways.id, for elp_pathway rows. */
+  /** course.params.pathwayId of the course (ELP). */
   @Column({ type: 'uuid', nullable: true })
   pathwayId: string | null;
+
+  /** The course, for course and course_track rows. */
+  @Column({ type: 'uuid', nullable: true })
+  courseId: string | null;
 
   /** sha256 of the last payload sent; unchanged payloads skip the API call. */
   @Column({ type: 'varchar', length: 64, nullable: true })
@@ -119,5 +126,5 @@ export class DevRevSync {
   updatedAt: Date;
 }
 
-/** userId for rows that belong to no learner (aspire_cohort lookups). */
+/** userId for rows that belong to no learner (course and cohort rows). */
 export const NO_USER_ID = '00000000-0000-0000-0000-000000000000';

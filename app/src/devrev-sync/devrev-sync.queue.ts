@@ -20,17 +20,21 @@ import { LearnerSyncError, LearnerSyncService } from './learner-sync.service';
 /** Named per service so a Redis shared with the user/assessment queues never mixes jobs. */
 export const DEVREV_SYNC_QUEUE = 'devrev-sync-lms-service';
 export const LEARNER_JOB = 'learner';
+export const COURSE_JOB = 'course';
 
 const BASE_BACKOFF_MS = 5000;
 
+/** A learner job carries userId; a course job carries courseId. */
 interface SyncJobData {
-  userId: string;
+  userId?: string;
+  courseId?: string;
 }
 
 /**
- * The DevRev sync queue for this service: hooks on the tracking and
- * enrollment write paths add one "learner" job per learner change, and the
- * worker syncs that learner's alp_enrollment and elp_pathway records.
+ * The DevRev sync queue for this service. Hooks on the tracking and
+ * enrollment write paths add a "learner" job per learner change (the worker
+ * syncs that learner's aspire_course and aspire_course_track records); hooks
+ * on the course write paths add a "course" job (its aspire_course only).
  *
  * Nothing connects to Redis unless DEVREV_SYNC_ENABLED=true. Adding a job
  * never throws and is never awaited by request handlers, so a sync problem
@@ -144,6 +148,49 @@ export class DevRevSyncQueue implements OnModuleInit, OnModuleDestroy {
       );
   }
 
+  /**
+   * Queue a sync of one course record: created, changed, reordered,
+   * unpublished or deleted. Call without await from write paths.
+   */
+  enqueueCourse(
+    courseId: string | null | undefined,
+    delayMs = this.config.debounceMs,
+  ): void {
+    if (!this.queue || !courseId) return;
+    this.queue
+      .add(
+        COURSE_JOB,
+        { courseId },
+        {
+          delay: delayMs,
+          deduplication: { id: `course:${courseId}`, keepLastIfActive: true },
+        },
+      )
+      .catch((error) =>
+        this.logger.error(
+          `could not queue course ${courseId}: ${error.message}`,
+        ),
+      );
+  }
+
+  /** Queue many courses at once (retry-failed). Returns how many were queued. */
+  async enqueueCourses(courseIds: string[]): Promise<number> {
+    if (!this.queue) return 0;
+    const unique = [...new Set(courseIds.filter(Boolean))];
+    for (let i = 0; i < unique.length; i += 500) {
+      await this.queue.addBulk(
+        unique.slice(i, i + 500).map((courseId) => ({
+          name: COURSE_JOB,
+          data: { courseId },
+          opts: {
+            deduplication: { id: `course:${courseId}`, keepLastIfActive: true },
+          },
+        })),
+      );
+    }
+    return unique.length;
+  }
+
   /** Queue many learners at once (backfill, resync, recalculation). Returns how many were queued. */
   async enqueueLearners(userIds: string[]): Promise<number> {
     if (!this.queue) return 0;
@@ -175,6 +222,12 @@ export class DevRevSyncQueue implements OnModuleInit, OnModuleDestroy {
 
   private async process(job: Job<SyncJobData>, token?: string) {
     try {
+      if (job.name === COURSE_JOB && job.data.courseId) {
+        return await this.learnerSync.syncCourse(job.data.courseId);
+      }
+      if (!job.data.userId) {
+        throw new UnrecoverableError(`job ${job.id} has no userId or courseId`);
+      }
       return await this.learnerSync.syncLearner(job.data.userId);
     } catch (error) {
       const rateLimitedMs =
@@ -194,7 +247,7 @@ export class DevRevSyncQueue implements OnModuleInit, OnModuleDestroy {
       const retryable =
         error instanceof DevRevApiError || error instanceof LearnerSyncError
           ? error.retryable
-          : true; // database, parent-missing, pathway-key or unexpected errors: worth another try
+          : true; // database, parent-missing or unexpected errors: worth another try
       if (!retryable) throw new UnrecoverableError((error as Error).message);
       throw error;
     }

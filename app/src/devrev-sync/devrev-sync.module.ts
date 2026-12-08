@@ -9,12 +9,10 @@ import { DevRevSyncQueue } from './devrev-sync.queue';
 import { DevRevSync } from './entities/devrev-sync.entity';
 import { LearnerSourceLoader } from './learner-source.loader';
 import { LearnerSyncService } from './learner-sync.service';
-import { PathwayKeyResolver } from './pathway-key.resolver';
 
 /**
- * Syncs the LMS's part of the learner data to DevRev: progress, completion,
- * quiz and final-assessment fields on alp_enrollment, and progress on
- * elp_pathway. The user service writes the rest of those records.
+ * Syncs LMS courses and learners' course progress to DevRev, as course and
+ * course_track records. The user service writes everything else.
  *
  * Global so the tracking and enrollment services (and the recalculation
  * worker) can inject DevRevSyncQueue without importing this module. Off
@@ -29,7 +27,6 @@ import { PathwayKeyResolver } from './pathway-key.resolver';
     DevRevClient,
     DevRevRecordService,
     LearnerSourceLoader,
-    PathwayKeyResolver,
     LearnerSyncService,
     DevRevSyncQueue,
   ],

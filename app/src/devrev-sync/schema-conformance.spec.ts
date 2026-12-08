@@ -1,19 +1,18 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import {
-  CohortSource,
+  CourseSource,
+  CourseTrackSource,
   FieldMap,
-  buildAlpEnrollment,
-  buildElpPathway,
-  cohortKeyFields,
+  buildCourse,
+  buildCourseTrack,
 } from './lms-payloads';
 
 /**
- * Every field each builder can send, checked against the final DevRev schemas
- * in docs/devrev/schemas (copied from the user service's
- * docs/devrev/schemas/devrev-final-schema): the name exists and isn't in
- * deleted_fields, and the value has the schema's type. A failure here is a
- * field_not_in_schema or type error in DevRev.
+ * Every field each builder can send, checked against the DevRev schemas in
+ * docs/devrev/schemas/aspire_course{,_track}.schema.json: the name exists and
+ * isn't in deleted_fields, and the value has the schema's type. A failure
+ * here is a field_not_in_schema or type error in DevRev.
  */
 
 const SCHEMA_DIR = join(__dirname, '../../../docs/devrev/schemas');
@@ -104,128 +103,122 @@ function typeProblem(field: SchemaField, value: unknown): string | null {
 
 const USER_ID = '6f1c2a3b-0000-4000-8000-000000000001';
 const COHORT_ID = 'c0000000-0000-4000-8000-000000000002';
+const COURSE_ID = 'c0000000-0000-4000-8000-000000000003';
 const REV_USER = 'don:identity:dvrv-in-1:devo/x:revu/1';
+const COURSE = 'don:core:dvrv-in-1:devo/x:custom_object/aspire_course/1';
 const COHORT = 'don:core:dvrv-in-1:devo/x:custom_object/aspire_cohort/1';
 
-/** A cohort with every source filled, so every field the builder can send is present. */
-const cohortSource: CohortSource = {
+/** Sources with everything filled, so every field a builder can send is present. */
+const alpCourse: CourseSource = {
+  courseId: COURSE_ID,
+  title: 'Leadership Foundations',
+  active: true,
   cohortId: COHORT_ID,
-  courses: [
-    {
-      courseId: 'a',
-      noOfLessons: 7,
-      completedLessons: 7,
-      trackStatus: 'completed',
-      lastAccessedDate: new Date('2026-11-01T10:00:00Z'),
-      endDatetime: new Date('2026-11-01T10:00:00Z'),
-      lastLessonActivityAt: new Date('2026-11-02T10:00:00Z'),
-    },
-    {
-      courseId: 'b',
-      noOfLessons: 3,
-      completedLessons: 3,
-      trackStatus: 'completed',
-      lastAccessedDate: null,
-      endDatetime: new Date('2026-11-05T10:00:00Z'),
-      lastLessonActivityAt: null,
-    },
-  ],
-  quizLessons: [{ lessonId: 'q', totalMarks: 3, passingMarks: null }],
-  quizAttempts: [
-    { lessonId: 'q', attempt: 1, status: 'completed', score: 1 },
-    { lessonId: 'q', attempt: 2, status: 'completed', score: 2 },
-  ],
-  finalAssessment: { lessonId: 'f', totalMarks: 30, passingMarks: 18 },
-  finalAttempts: [
-    { lessonId: 'f', attempt: 1, status: 'completed', score: 23 },
-  ],
+  pathwayId: null,
+  totalLessons: 7,
+  ordering: 2,
+  startDatetime: new Date('2026-10-01T00:00:00Z'),
+  endDatetime: new Date('2026-12-31T00:00:00Z'),
 };
+const elpCourse: CourseSource = {
+  ...alpCourse,
+  cohortId: null,
+  pathwayId: 'p0000000-0000-4000-8000-000000000004',
+};
+const completedTrack: CourseTrackSource = {
+  userId: USER_ID,
+  courseId: COURSE_ID,
+  enrolledAt: new Date('2026-10-01T09:00:00Z'),
+  status: 'completed',
+  noOfLessons: 7,
+  completedLessons: 7,
+  startDatetime: new Date('2026-10-02T09:00:00Z'),
+  endDatetime: new Date('2026-11-05T10:00:00Z'),
+  lastAccessedDate: new Date('2026-11-05T10:00:00Z'),
+  lastLessonActivityAt: new Date('2026-11-05T09:00:00Z'),
+  certificateIssued: true,
+};
+const refs = { revUserId: REV_USER, courseId: COURSE, cohortId: COHORT };
+const elpRefs = { revUserId: REV_USER, courseId: COURSE };
 
 describe('DevRev schema conformance', () => {
-  const cohort = schema('aspire_cohort');
-  const enrollment = schema('alp_enrollment');
-  const pathway = schema('elp_pathway');
+  const course = schema('aspire_course');
+  const track = schema('aspire_course_track');
 
-  it('alp_enrollment: every LMS field', () => {
-    const payload = buildAlpEnrollment(
-      USER_ID,
-      cohortSource,
-      { revUserId: REV_USER, cohortId: COHORT },
-      60,
+  it('course: every field, ALP and ELP', () => {
+    const alp = buildCourse(alpCourse, { cohortId: COHORT });
+    expect(violations(alp, course)).toEqual([]);
+    expect(
+      Object.keys(alp)
+        .filter((k) => alp[k] !== undefined)
+        .sort(),
+    ).toEqual(
+      course.fields
+        .map((f) => f.name)
+        .filter((n) => n !== 'pathway_id')
+        .sort(),
     );
-    const sent = Object.entries(payload).filter(([, v]) => v !== undefined);
-    expect(sent.map(([k]) => k).sort()).toEqual(
-      [
-        'rev_user',
-        'aspire_cohort',
-        'external_id',
-        'aspire_user_id',
-        'alp_progress',
-        'last_activity_at',
-        'required_modules_complete',
-        'completion_date',
-        'final_assessment_score',
-        'final_assessment_passed',
-        'quiz_avg_score',
-        'quiz_total_attempts',
-      ].sort(),
-    );
-    expect(violations(payload, enrollment)).toEqual([]);
+    expect(violations(buildCourse(elpCourse, {}), course)).toEqual([]);
+    expect(
+      violations(buildCourse({ ...alpCourse, active: false }, {}), course),
+    ).toEqual([]);
   });
 
-  it('alp_enrollment: a fractional progress is still an int', () => {
-    const payload = buildAlpEnrollment(
-      USER_ID,
-      {
-        ...cohortSource,
-        courses: [
-          { ...cohortSource.courses[0], noOfLessons: 3, completedLessons: 1 },
-        ],
-      },
-      { revUserId: REV_USER, cohortId: COHORT },
-      60,
+  it('course_track: every field', () => {
+    const payload = buildCourseTrack(alpCourse, completedTrack, refs);
+    expect(violations(payload, track)).toEqual([]);
+    expect(
+      Object.keys(payload)
+        .filter((k) => payload[k] !== undefined)
+        .sort(),
+    ).toEqual(
+      track.fields
+        .map((f) => f.name)
+        .filter((n) => n !== 'pathway_id')
+        .sort(),
     );
-    expect(violations(payload, enrollment)).toEqual([]);
   });
 
-  it('elp_pathway: every LMS field', () => {
-    const payload = buildElpPathway(
-      USER_ID,
-      'career_launch',
-      { pathwayId: 'p', tenantId: null, courses: cohortSource.courses },
-      { revUserId: REV_USER },
-    );
-    expect(violations(payload, pathway)).toEqual([]);
+  it('course_track: every status, and a learner with no track yet', () => {
+    for (const status of [
+      'not_started',
+      'started',
+      'incomplete',
+      'submitted',
+      'completed',
+      'not_eligible',
+      null,
+    ]) {
+      const payload = buildCourseTrack(
+        elpCourse,
+        { ...completedTrack, status, completedLessons: 3 },
+        elpRefs,
+      );
+      expect(violations(payload, track)).toEqual([]);
+    }
   });
 
-  it('aspire_cohort: key-fields-only parent', () => {
-    expect(violations(cohortKeyFields(COHORT_ID), cohort)).toEqual([]);
-  });
-
-  it('parent references point at the right record types', () => {
-    const idType = (target: Schema, name: string) =>
-      target.fields.find((f) => f.name === name)?.id_type;
-    expect(idType(enrollment, 'rev_user')).toEqual(['revu']);
-    expect(idType(enrollment, 'aspire_cohort')).toEqual([
-      'custom_object.aspire_cohort',
-    ]);
-    expect(idType(pathway, 'rev_user')).toEqual(['revu']);
+  it('references point at the right record types', () => {
+    const idType = (name: string) =>
+      track.fields.find((f) => f.name === name)?.id_type;
+    expect(idType('rev_user')).toEqual(['revu']);
+    expect(idType('course')).toEqual(['custom_object.aspire_course']);
+    expect(idType('aspire_cohort')).toEqual(['custom_object.aspire_cohort']);
+    expect(
+      course.fields.find((f) => f.name === 'aspire_cohort')?.id_type,
+    ).toEqual(['custom_object.aspire_cohort']);
   });
 
   it('the checker itself catches unknown and mistyped fields', () => {
     expect(
       violations(
-        {
-          cohort: 'ALP-2026-C2',
-          alp_progress: 33.3,
-          completion_date: '10/02/2026',
-        },
-        enrollment,
+        { course_title: 'x', progress: 33.3, start_date: '10/02/2026' },
+        { ...course, fields: [...course.fields, ...track.fields] },
       ),
     ).toEqual([
-      'cohort is not in the alp_enrollment schema',
-      'alp_progress: expected an int, got 33.3',
-      'completion_date: expected YYYY-MM-DD, got 10/02/2026',
+      'course_title is not in the aspire_course schema',
+      'progress: expected an int, got 33.3',
+      'start_date: expected YYYY-MM-DD, got 10/02/2026',
     ]);
   });
 });

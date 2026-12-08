@@ -20,11 +20,26 @@ import { DevRevSyncQueue } from './devrev-sync.queue';
 import { DevRevSync, DevRevSyncStatus } from './entities/devrev-sync.entity';
 import { LearnerSourceLoader } from './learner-source.loader';
 
-/** Exactly one of userId, cohortId (course.params.cohortId) or pathwayId (course.params.pathwayId). */
-export class DevRevResyncDto {
+/** Which learners a resync or backfill covers. */
+interface LearnerScope {
+  userId?: string;
+  courseId?: string;
+  cohortId?: string;
+  pathwayId?: string;
+}
+
+/**
+ * Exactly one of userId, courseId, cohortId (course.params.cohortId) or
+ * pathwayId (course.params.pathwayId).
+ */
+export class DevRevResyncDto implements LearnerScope {
   @IsOptional()
   @IsUUID()
   userId?: string;
+
+  @IsOptional()
+  @IsUUID()
+  courseId?: string;
 
   @IsOptional()
   @IsUUID()
@@ -35,8 +50,12 @@ export class DevRevResyncDto {
   pathwayId?: string;
 }
 
-/** Exactly one of cohortId or pathwayId. */
-export class DevRevBackfillDto {
+/** Exactly one of courseId, cohortId or pathwayId. */
+export class DevRevBackfillDto implements LearnerScope {
+  @IsOptional()
+  @IsUUID()
+  courseId?: string;
+
   @IsOptional()
   @IsUUID()
   cohortId?: string;
@@ -68,35 +87,48 @@ export class DevRevSyncController {
   ) {}
 
   /**
-   * Re-send one learner, or every learner of a cohort or pathway, in full,
-   * ignoring the "unchanged" check. Use after fixing data or a DevRev schema
-   * problem.
+   * Re-send one learner, or every learner of a course, cohort or pathway, in
+   * full, ignoring the "unchanged" check (for a course, cohort or pathway the
+   * course records too). Use after fixing data or a DevRev schema problem.
    */
   @Post('resync')
   @HttpCode(HttpStatus.OK)
   @ApiId(API_IDS.DEVREV_SYNC_RESYNC)
   @ApiOperation({
-    summary: 'Re-send a learner, cohort or pathway to DevRev in full',
+    summary: 'Re-send a learner, course, cohort or pathway to DevRev in full',
   })
   async resync(@Body() body: DevRevResyncDto) {
     this.requireRunning();
     const userIds = await this.learnersFor(body, true);
-    await this.records.markForResync(userIds);
+    // A course on its own too, so an unpublished one (no learners) is resent.
+    if (body.courseId) this.queue.enqueueCourse(body.courseId, 0);
+    await this.records.markForResync(
+      userIds,
+      body.userId
+        ? null
+        : {
+            courseId: body.courseId,
+            cohortId: body.cohortId,
+            pathwayId: body.pathwayId,
+          },
+    );
     const queued = await this.queue.enqueueLearners(userIds);
     return { queued };
   }
 
   /**
-   * Queue every learner of a cohort or pathway. Unlike resync, payload hashes
-   * are kept, so a repeated backfill only sends records that changed.
-   * dryRun counts the learners without queueing. Run cohort by cohort, oldest
-   * first, after the user service's backfill of the same cohort.
+   * Queue every learner of a course, cohort or pathway. Unlike resync,
+   * payload hashes are kept, so a repeated backfill only sends records that
+   * changed. dryRun counts the learners without queueing. Run cohort by
+   * cohort, after the user service's backfill of the same cohort, so the
+   * learners' Rev Users exist.
    */
   @Post('backfill')
   @HttpCode(HttpStatus.OK)
   @ApiId(API_IDS.DEVREV_SYNC_BACKFILL)
   @ApiOperation({
-    summary: 'Queue every learner of a cohort or pathway for DevRev sync',
+    summary:
+      'Queue every learner of a course, cohort or pathway for DevRev sync',
   })
   async backfill(@Body() body: DevRevBackfillDto) {
     this.requireRunning();
@@ -109,7 +141,10 @@ export class DevRevSyncController {
   @Get('status')
   @ApiId(API_IDS.DEVREV_SYNC_STATUS)
   @ApiOperation({ summary: 'DevRev sync state' })
-  async status(@Query('cohortId') cohortId?: string) {
+  async status(
+    @Query('cohortId') cohortId?: string,
+    @Query('courseId') courseId?: string,
+  ) {
     const counts = this.syncRepository
       .createQueryBuilder('s')
       .select('s.leafType', 'leafType')
@@ -125,6 +160,7 @@ export class DevRevSyncController {
         's.userId',
         's.cohortId',
         's.pathwayId',
+        's.courseId',
         's.status',
         's.attempts',
         's.lastError',
@@ -136,8 +172,12 @@ export class DevRevSyncController {
       .orderBy('s.updatedAt', 'DESC')
       .limit(50);
     if (cohortId) {
-      counts.where('s.cohortId = :cohortId', { cohortId });
+      counts.andWhere('s.cohortId = :cohortId', { cohortId });
       failures.andWhere('s.cohortId = :cohortId', { cohortId });
+    }
+    if (courseId) {
+      counts.andWhere('s.courseId = :courseId', { courseId });
+      failures.andWhere('s.courseId = :courseId', { courseId });
     }
 
     const [records, recentFailures, queue] = await Promise.all([
@@ -149,10 +189,10 @@ export class DevRevSyncController {
   }
 
   /**
-   * Re-queue learners with a FAILED record (see
-   * DevRevRecordService.userIdsToRetry). REJECTED records (schema errors and
-   * other 4xx) are left for a resync after the fix. Meant for the external
-   * scheduler, e.g. every 15 minutes.
+   * Re-queue learners and courses with a FAILED record (see
+   * DevRevRecordService.userIdsToRetry and courseIdsToRetry). REJECTED
+   * records (schema errors and other 4xx) are left for a resync after the
+   * fix. Meant for the external scheduler, e.g. every 15 minutes.
    */
   @Post('cron/retry-failed')
   @HttpCode(HttpStatus.OK)
@@ -160,29 +200,34 @@ export class DevRevSyncController {
   @ApiOperation({ summary: 'Re-queue learners with failed DevRev records' })
   async retryFailed() {
     this.requireRunning();
-    const queued = await this.queue.enqueueLearners(
+    const learners = await this.queue.enqueueLearners(
       await this.records.userIdsToRetry(),
     );
-    return { queued };
+    const courses = await this.queue.enqueueCourses(
+      await this.records.courseIdsToRetry(),
+    );
+    return { queued: learners + courses, learners, courses };
   }
 
   private async learnersFor(
-    body: { userId?: string; cohortId?: string; pathwayId?: string },
+    body: LearnerScope,
     allowUser: boolean,
   ): Promise<string[]> {
     const given = [
       allowUser && body.userId,
+      body.courseId,
       body.cohortId,
       body.pathwayId,
     ].filter(Boolean);
     if (given.length !== 1) {
       throw new BadRequestException(
         allowUser
-          ? 'Exactly one of userId, cohortId or pathwayId is required'
-          : 'Exactly one of cohortId or pathwayId is required',
+          ? 'Exactly one of userId, courseId, cohortId or pathwayId is required'
+          : 'Exactly one of courseId, cohortId or pathwayId is required',
       );
     }
     if (allowUser && body.userId) return [body.userId];
+    if (body.courseId) return this.loader.userIdsInCourse(body.courseId);
     return body.cohortId
       ? this.loader.userIdsInCohort(body.cohortId)
       : this.loader.userIdsInPathway(body.pathwayId!);

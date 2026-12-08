@@ -1,326 +1,220 @@
 import {
-  CohortSource,
-  CourseProgressSource,
-  TestAttemptSource,
-  buildAlpEnrollment,
-  buildElpPathway,
-  courseSetProgress,
-  finalAssessmentResult,
-  percentOf,
-  quizStats,
+  CourseSource,
+  CourseTrackSource,
+  buildCourse,
+  buildCourseTrack,
+  courseTrackTitle,
+  payloadHash,
+  programOf,
+  progressPercent,
   toCustomFields,
+  toDate,
+  toTimestamp,
+  trackStatus,
 } from './lms-payloads';
-import { pickFinalAssessment } from './learner-source.loader';
 
-const USER = '11111111-1111-1111-1111-111111111111';
-const COHORT = '22222222-2222-2222-2222-222222222222';
+const course: CourseSource = {
+  courseId: 'course-1',
+  title: 'Leadership Foundations',
+  active: true,
+  cohortId: 'cohort-1',
+  pathwayId: null,
+  totalLessons: 8,
+  ordering: 0,
+  startDatetime: null,
+  endDatetime: null,
+};
 
-function course(
-  over: Partial<CourseProgressSource> = {},
-): CourseProgressSource {
-  return {
-    courseId: 'c1',
-    noOfLessons: 10,
-    completedLessons: 0,
-    trackStatus: 'incomplete',
-    lastAccessedDate: null,
-    endDatetime: null,
-    lastLessonActivityAt: null,
-    ...over,
-  };
-}
+const track: CourseTrackSource = {
+  userId: 'user-1',
+  courseId: 'course-1',
+  enrolledAt: '2026-10-01T09:00:00.000Z',
+  status: 'incomplete',
+  noOfLessons: 8,
+  completedLessons: 3,
+  startDatetime: '2026-10-02T09:00:00.000Z',
+  endDatetime: null,
+  lastAccessedDate: '2026-10-05T09:00:00.000Z',
+  lastLessonActivityAt: '2026-10-06T09:00:00.000Z',
+  certificateIssued: false,
+};
 
-const attempt = (over: Partial<TestAttemptSource>): TestAttemptSource => ({
-  lessonId: 'L',
-  attempt: 1,
-  status: 'completed',
-  score: 0,
-  ...over,
-});
+const refs = {
+  revUserId: 'don:revu',
+  courseId: 'don:course',
+  cohortId: 'don:cohort',
+};
 
-describe('courseSetProgress', () => {
-  it('is completed lessons over total lessons across courses', () => {
-    const result = courseSetProgress([
-      course({ courseId: 'a', noOfLessons: 10, completedLessons: 5 }),
-      course({ courseId: 'b', noOfLessons: 30, completedLessons: 5 }),
-    ]);
-    expect(result.progress).toBe(25);
-    expect(result.requiredComplete).toBe(false);
-    expect(result.completionDate).toBeUndefined();
+describe('value helpers', () => {
+  it('formats dates and timestamps, and drops invalid ones', () => {
+    expect(toDate(new Date('2026-11-05T23:00:00Z'))).toBe('2026-11-05');
+    expect(toDate('2026-11-05')).toBe('2026-11-05');
+    expect(toDate('nonsense')).toBeUndefined();
+    expect(toTimestamp('2026-11-05T10:00:00Z')).toBe(
+      '2026-11-05T10:00:00.000Z',
+    );
+    expect(toTimestamp(null)).toBeUndefined();
   });
 
-  it('sends no progress when no course has lessons to count', () => {
-    expect(courseSetProgress([]).progress).toBeUndefined();
+  it('prefixes fields with tnt__ and drops empty values, keeping 0 and false', () => {
     expect(
-      courseSetProgress([
-        course({
-          noOfLessons: null,
-          completedLessons: null,
-          trackStatus: null,
-        }),
-      ]).progress,
+      toCustomFields({ a: 0, b: false, c: '', d: null, e: undefined, f: 'x' }),
+    ).toEqual({ tnt__a: 0, tnt__b: false, tnt__f: 'x' });
+  });
+
+  it('hashes independent of key order', () => {
+    expect(payloadHash({ a: 1, b: 2 })).toBe(payloadHash({ b: 2, a: 1 }));
+    expect(payloadHash({ a: 1 })).not.toBe(payloadHash({ a: 2 }));
+  });
+});
+
+describe('rules', () => {
+  it('program: ALP for a cohort course, ELP for a pathway course', () => {
+    expect(programOf({ cohortId: 'c', pathwayId: null })).toBe('ALP');
+    expect(programOf({ cohortId: null, pathwayId: 'p' })).toBe('ELP');
+    expect(programOf({ cohortId: 'c', pathwayId: 'p' })).toBe('ALP');
+    expect(programOf({ cohortId: null, pathwayId: null })).toBeUndefined();
+  });
+
+  it('status: every course_track status, and Not Started without a track', () => {
+    expect(trackStatus(null)).toBe('Not Started');
+    expect(trackStatus('not_started')).toBe('Not Started');
+    expect(trackStatus('incomplete')).toBe('Incomplete');
+    expect(trackStatus('completed')).toBe('Completed');
+    expect(trackStatus('not_eligible')).toBe('Not Eligible');
+    expect(trackStatus('something_new')).toBeUndefined();
+  });
+
+  it('progress: rounded percent, clamped, nothing when there are no lessons', () => {
+    expect(progressPercent(3, 8)).toBe(38);
+    expect(progressPercent(9, 8)).toBe(100);
+    expect(progressPercent(-1, 8)).toBe(0);
+    expect(progressPercent(0, 0)).toBeUndefined();
+    expect(progressPercent(null, null)).toBeUndefined();
+  });
+});
+
+describe('buildCourse', () => {
+  it('sends the course with its cohort and countable lessons', () => {
+    expect(buildCourse(course, { cohortId: 'don:cohort' })).toEqual({
+      external_id: 'course-1',
+      course_id: 'course-1',
+      aspire_cohort: 'don:cohort',
+      course_name: 'Leadership Foundations',
+      program: 'ALP',
+      status: 'Active',
+      cohort_id: 'cohort-1',
+      pathway_id: undefined,
+      total_lessons: 8,
+      ordering: 0,
+      start_date: undefined,
+      end_date: undefined,
+    });
+  });
+
+  it('an ELP course carries its pathway', () => {
+    expect(
+      buildCourse({ ...course, cohortId: null, pathwayId: 'path-1' }, {}),
+    ).toMatchObject({
+      program: 'ELP',
+      aspire_cohort: undefined,
+      cohort_id: undefined,
+      pathway_id: 'path-1',
+    });
+  });
+
+  it('an unpublished or deleted course is Unpublished', () => {
+    expect(buildCourse({ ...course, active: false }, {}).status).toBe(
+      'Unpublished',
+    );
+  });
+});
+
+describe('buildCourseTrack', () => {
+  it('sends progress from the learner course_track', () => {
+    expect(buildCourseTrack(course, track, refs)).toEqual({
+      rev_user: 'don:revu',
+      course: 'don:course',
+      aspire_cohort: 'don:cohort',
+      external_id: 'user-1:course-1',
+      aspire_user_id: 'user-1',
+      course_id: 'course-1',
+      program: 'ALP',
+      cohort_id: 'cohort-1',
+      pathway_id: undefined,
+      status: 'Incomplete',
+      completed_lessons: 3,
+      total_lessons: 8,
+      progress: 38,
+      enrolled_at: '2026-10-01T09:00:00.000Z',
+      started_at: '2026-10-02T09:00:00.000Z',
+      completed_at: undefined,
+      last_activity_at: '2026-10-06T09:00:00.000Z',
+      certificate_issued: false,
+    });
+  });
+
+  it('sets completed_at only once completed', () => {
+    const done = buildCourseTrack(
+      course,
+      {
+        ...track,
+        status: 'completed',
+        completedLessons: 8,
+        endDatetime: '2026-11-01T10:00:00Z',
+      },
+      refs,
+    );
+    expect(done).toMatchObject({
+      status: 'Completed',
+      progress: 100,
+      completed_at: '2026-11-01T10:00:00.000Z',
+    });
+    // endDatetime left over from an earlier completion doesn't count.
+    expect(
+      buildCourseTrack(
+        course,
+        { ...track, endDatetime: '2026-11-01T10:00:00Z' },
+        refs,
+      ).completed_at,
     ).toBeUndefined();
   });
 
-  it('caps completed lessons at the course total', () => {
-    expect(
-      courseSetProgress([course({ noOfLessons: 4, completedLessons: 9 })])
-        .progress,
-    ).toBe(100);
-  });
-
-  it('is complete when every course is completed or has no lessons, with the last completion date', () => {
-    const result = courseSetProgress([
-      course({
-        courseId: 'a',
-        trackStatus: 'completed',
-        completedLessons: 10,
-        endDatetime: '2026-10-01T10:00:00Z',
-      }),
-      course({
-        courseId: 'b',
-        trackStatus: 'completed',
-        completedLessons: 10,
-        endDatetime: '2026-11-15T23:30:00Z',
-      }),
-      course({ courseId: 'c', trackStatus: 'incomplete', noOfLessons: 0 }),
-    ]);
-    expect(result.requiredComplete).toBe(true);
-    expect(result.completionDate).toBe('2026-11-15');
-  });
-
-  it('is not complete while a course has no track', () => {
-    const result = courseSetProgress([
-      course({ courseId: 'a', trackStatus: 'completed', completedLessons: 10 }),
-      course({
-        courseId: 'b',
-        trackStatus: null,
+  it('an enrolled learner with no track yet is Not Started at 0 of the course total', () => {
+    const payload = buildCourseTrack(
+      course,
+      {
+        ...track,
+        status: null,
         noOfLessons: null,
         completedLessons: null,
-      }),
-    ]);
-    expect(result.requiredComplete).toBe(false);
-  });
-
-  it('takes the newest course or lesson activity', () => {
-    const result = courseSetProgress([
-      course({
-        courseId: 'a',
-        lastAccessedDate: new Date('2026-11-01T00:00:00Z'),
-        lastLessonActivityAt: new Date('2026-11-20T08:00:00Z'),
-      }),
-      course({ courseId: 'b', lastAccessedDate: '2026-11-10T00:00:00Z' }),
-    ]);
-    expect(result.lastActivityAt).toBe('2026-11-20T08:00:00.000Z');
-  });
-});
-
-describe('quizStats', () => {
-  const quizzes = [
-    { lessonId: 'q1', totalMarks: 10, passingMarks: null },
-    { lessonId: 'q2', totalMarks: 4, passingMarks: null },
-    { lessonId: 'q3', totalMarks: null, passingMarks: null },
-  ];
-
-  it('counts submitted and completed attempts, retakes included, and averages their percentages', () => {
-    const stats = quizStats(quizzes, [
-      attempt({ lessonId: 'q1', attempt: 1, status: 'submitted', score: 5 }),
-      attempt({ lessonId: 'q1', attempt: 2, status: 'completed', score: 9 }),
-      attempt({ lessonId: 'q2', status: 'completed', score: 1 }),
-      attempt({ lessonId: 'q3', status: 'completed', score: 7 }),
-      attempt({ lessonId: 'q2', attempt: 2, status: 'started', score: 0 }),
-    ]);
-    expect(stats.quizTotalAttempts).toBe(4);
-    // (50 + 90 + 25) / 3; q3 has no totalMarks
-    expect(stats.quizAvgScore).toBe(55);
-  });
-
-  it('sends 0 attempts and no average when quizzes exist but none was taken', () => {
-    expect(quizStats(quizzes, [])).toEqual({
-      quizTotalAttempts: 0,
-      quizAvgScore: undefined,
-    });
-  });
-
-  it('sends nothing for a cohort without quizzes', () => {
-    expect(quizStats([], [attempt({})])).toEqual({});
-  });
-});
-
-describe('finalAssessmentResult', () => {
-  const lesson = { lessonId: 'F', totalMarks: 50, passingMarks: 30 };
-
-  it('is passed with the best completed score once any attempt is completed', () => {
-    expect(
-      finalAssessmentResult(
-        lesson,
-        [
-          attempt({
-            lessonId: 'F',
-            attempt: 1,
-            status: 'submitted',
-            score: 20,
-          }),
-          attempt({
-            lessonId: 'F',
-            attempt: 2,
-            status: 'completed',
-            score: 40,
-          }),
-        ],
-        60,
-      ),
-    ).toEqual({ score: 80, passed: true });
-  });
-
-  it('is failed when only reviewed submitted attempts exist', () => {
-    expect(
-      finalAssessmentResult(
-        lesson,
-        [attempt({ lessonId: 'F', status: 'submitted', score: 20 })],
-        60,
-      ),
-    ).toEqual({ score: 40, passed: false });
-  });
-
-  it('uses the default pass mark when the lesson has no passingMarks', () => {
-    const noPass = { lessonId: 'F', totalMarks: 10, passingMarks: null };
-    expect(
-      finalAssessmentResult(
-        noPass,
-        [attempt({ lessonId: 'F', status: 'submitted', score: 7 })],
-        60,
-      ),
-    ).toEqual({ score: 70, passed: true });
-  });
-
-  it('sends nothing when not taken or not reviewed yet', () => {
-    expect(finalAssessmentResult(lesson, [], 60)).toEqual({});
-    expect(
-      finalAssessmentResult(
-        lesson,
-        [attempt({ lessonId: 'F', status: 'submitted', score: 0 })],
-        60,
-      ),
-    ).toEqual({});
-    expect(
-      finalAssessmentResult(
-        lesson,
-        [attempt({ lessonId: 'F', status: 'incomplete', score: 30 })],
-        60,
-      ),
-    ).toEqual({});
-    expect(finalAssessmentResult(null, [attempt({})], 60)).toEqual({});
-  });
-
-  it('sends passed without a score when the lesson has no totalMarks', () => {
-    expect(
-      finalAssessmentResult(
-        { lessonId: 'F', totalMarks: null, passingMarks: null },
-        [attempt({ lessonId: 'F', score: 3 })],
-        60,
-      ),
-    ).toEqual({ score: undefined, passed: true });
-  });
-});
-
-describe('pickFinalAssessment', () => {
-  it('takes the last assessment lesson of the last course', () => {
-    const lessons = [
-      { lessonId: 'a1', courseId: 'A', ordering: 9 },
-      { lessonId: 'b1', courseId: 'B', ordering: 1 },
-      { lessonId: 'b2', courseId: 'B', ordering: 2 },
-    ];
-    const ordering = new Map([
-      ['A', 1],
-      ['B', 2],
-    ]);
-    expect(pickFinalAssessment(lessons, ordering)?.lessonId).toBe('b2');
-    expect(pickFinalAssessment([], ordering)).toBeNull();
-  });
-});
-
-describe('builders', () => {
-  const cohort: CohortSource = {
-    cohortId: COHORT,
-    courses: [course({ completedLessons: 5 })],
-    quizLessons: [],
-    quizAttempts: [],
-    finalAssessment: null,
-    finalAttempts: [],
-  };
-
-  it('alp_enrollment carries the shared key and the references', () => {
-    const fields = buildAlpEnrollment(
-      USER,
-      cohort,
-      { revUserId: 'don:revu', cohortId: 'don:coht' },
-      60,
-    );
-    expect(fields).toMatchObject({
-      rev_user: 'don:revu',
-      aspire_cohort: 'don:coht',
-      external_id: `${USER}:${COHORT}`,
-      aspire_user_id: USER,
-      alp_progress: 50,
-      required_modules_complete: false,
-    });
-  });
-
-  it('alp_enrollment never sends fields the user service owns', () => {
-    const fields = toCustomFields(
-      buildAlpEnrollment(USER, cohort, { revUserId: 'r', cohortId: 'c' }, 60),
-    );
-    for (const owned of [
-      'application_status',
-      'application_date',
-      'lifecycle_stage',
-      'is_latest_attempt',
-    ]) {
-      expect(fields).not.toHaveProperty(`tnt__${owned}`);
-    }
-  });
-
-  it('elp_pathway is keyed by the pathway code', () => {
-    const fields = buildElpPathway(
-      USER,
-      'ENTREPRENEURSHIP',
-      {
-        pathwayId: 'p',
-        tenantId: null,
-        courses: [course({ completedLessons: 10 })],
+        startDatetime: null,
+        lastAccessedDate: null,
+        lastLessonActivityAt: null,
+        certificateIssued: null,
       },
-      { revUserId: 'r' },
+      refs,
     );
-    expect(fields).toEqual(
-      expect.objectContaining({
-        external_id: `${USER}:ENTREPRENEURSHIP`,
-        pathway_code: 'ENTREPRENEURSHIP',
-        progress: 100,
-      }),
-    );
-    for (const owned of [
-      'status',
-      'is_current',
-      'activated_at',
-      'pathway_name',
-    ]) {
-      expect(fields).not.toHaveProperty(owned);
-    }
-  });
-
-  it('toCustomFields prefixes names and drops empty values', () => {
-    expect(
-      toCustomFields({ a: 1, b: undefined, c: null, d: '', e: false }),
-    ).toEqual({
-      tnt__a: 1,
-      tnt__e: false,
+    expect(payload).toMatchObject({
+      status: 'Not Started',
+      completed_lessons: 0,
+      total_lessons: 8,
+      progress: 0,
+      started_at: undefined,
+      last_activity_at: undefined,
+      certificate_issued: undefined,
     });
   });
 
-  it('percentOf rounds to 2 decimals and clamps', () => {
-    expect(percentOf(1, 3)).toBe(33.33);
-    expect(percentOf(12, 10)).toBe(100);
-    expect(percentOf(5, 0)).toBeUndefined();
+  it('clamps completed lessons to the total', () => {
+    expect(
+      buildCourseTrack(course, { ...track, completedLessons: 12 }, refs),
+    ).toMatchObject({ completed_lessons: 8, progress: 100 });
+  });
+
+  it('titles the track by course and learner', () => {
+    expect(courseTrackTitle(course, track)).toBe(
+      'Leadership Foundations · user-1',
+    );
   });
 });

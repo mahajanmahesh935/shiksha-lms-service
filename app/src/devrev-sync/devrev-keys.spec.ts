@@ -1,40 +1,44 @@
 import {
   cohortKeys,
-  enrollmentKeys,
-  pathwayKeys,
+  courseKeys,
+  courseTrackKeys,
   revUserKeys,
 } from './devrev-keys';
 
+const USER_ID = '6f1c2a3b-0000-4000-8000-000000000001';
+const COURSE_ID = 'c0000000-0000-4000-8000-000000000003';
+
 /**
- * The keys are shared with the user service (user-microservice/src/devrev-sync/devrev-keys.ts):
- * both services write the same alp_enrollment and elp_pathway records. If one
- * of these changes, the two services split each record in two.
+ * Keys can't change once records exist in DevRev: a changed key creates a
+ * second record instead of updating the first. These pin them.
  */
-describe('devrev keys (must match the user service)', () => {
-  const user = 'u-1';
-
+describe('devrev keys', () => {
   it('Rev User is found by external_ref and has no unique_key', () => {
-    expect(revUserKeys(user)).toEqual({ externalId: user, uniqueKey: null });
-  });
-
-  it('aspire_cohort is COHT:{cohortId}', () => {
-    expect(cohortKeys('c-1')).toEqual({
-      externalId: 'c-1',
-      uniqueKey: 'COHT:c-1',
+    expect(revUserKeys(USER_ID)).toEqual({
+      externalId: USER_ID,
+      uniqueKey: null,
     });
   });
 
-  it('alp_enrollment is ALPE:{userId}:{cohortId}', () => {
-    expect(enrollmentKeys(user, 'c-1')).toEqual({
-      externalId: 'u-1:c-1',
-      uniqueKey: 'ALPE:u-1:c-1',
+  it('aspire_cohort is COHT:{cohortId}, as in the user service', () => {
+    const cohortId = 'c0000000-0000-4000-8000-000000000002';
+    expect(cohortKeys(cohortId)).toEqual({
+      externalId: cohortId,
+      uniqueKey: `COHT:${cohortId}`,
     });
   });
 
-  it('elp_pathway is ELPP:{userId}:{pathways.key}', () => {
-    expect(pathwayKeys(user, 'CAREER_READINESS')).toEqual({
-      externalId: 'u-1:CAREER_READINESS',
-      uniqueKey: 'ELPP:u-1:CAREER_READINESS',
+  it('aspire_course is CRSE:{courseId}', () => {
+    expect(courseKeys(COURSE_ID)).toEqual({
+      externalId: COURSE_ID,
+      uniqueKey: `CRSE:${COURSE_ID}`,
+    });
+  });
+
+  it('aspire_course_track is CRST:{userId}:{courseId}', () => {
+    expect(courseTrackKeys(USER_ID, COURSE_ID)).toEqual({
+      externalId: `${USER_ID}:${COURSE_ID}`,
+      uniqueKey: `CRST:${USER_ID}:${COURSE_ID}`,
     });
   });
 });
