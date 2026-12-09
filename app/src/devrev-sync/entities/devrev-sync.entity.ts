@@ -22,15 +22,18 @@ export enum DevRevSyncStatus {
 }
 
 /**
- * DevRev record types. The LMS owns aspire_course and aspire_course_track; it
- * only looks up rev_user and aspire_cohort, which the user service owns, to
+ * DevRev record types. The LMS writes aspire_course, aspire_course_track and
+ * event_attendance (Attended records for event lessons). It only looks up
+ * rev_user, aspire_cohort and alp_enrollment, which the user service owns, to
  * fill the reference fields.
  */
 export enum DevRevLeafType {
   REV_USER = 'rev_user',
   ASPIRE_COHORT = 'aspire_cohort',
+  ALP_ENROLLMENT = 'alp_enrollment',
   COURSE = 'aspire_course',
   COURSE_TRACK = 'aspire_course_track',
+  EVENT_ATTENDANCE = 'event_attendance',
 }
 
 /**
@@ -75,7 +78,7 @@ export class DevRevSync {
   @Column({ type: 'varchar', length: 64 })
   leafType: DevRevLeafType;
 
-  /** Our key (devrev-keys.ts): userId, cohortId, courseId or "{userId}:{courseId}". */
+  /** Our key (devrev-keys.ts): userId, cohortId, courseId, "{userId}:{courseId}", "{userId}:{cohortId}" or "{userId}:{eventId}". */
   @Column({ type: 'varchar', length: 255 })
   externalId: string;
 

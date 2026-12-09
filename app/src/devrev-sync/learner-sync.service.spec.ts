@@ -5,7 +5,7 @@ import { DevRevSyncConfig } from './devrev-sync.config';
 import { DevRevLeafType, NO_USER_ID } from './entities/devrev-sync.entity';
 import { LearnerCourse, LearnerSnapshot } from './learner-source.loader';
 import { LearnerSyncError, LearnerSyncService } from './learner-sync.service';
-import { CourseSource } from './lms-payloads';
+import { CourseSource, EventAttendanceSource } from './lms-payloads';
 
 const USER = 'u-1';
 const COHORT = 'c-1';
@@ -60,7 +60,20 @@ const snapshot = (
     item('alp-course', { cohortId: COHORT }),
     item('elp-course', { pathwayId: 'p-1' }),
   ],
-): LearnerSnapshot => ({ userId: USER, courses });
+  events: EventAttendanceSource[] = [],
+): LearnerSnapshot => ({ userId: USER, courses, events });
+
+const attended = (
+  eventId: string,
+  courseId: string,
+  timeSpentSeconds: number | null = 3600,
+): EventAttendanceSource => ({
+  userId: USER,
+  eventId,
+  lessonTitle: `Event ${eventId}`,
+  courseId,
+  timeSpentSeconds,
+});
 
 const unavailable = () =>
   new DevRevApiError(
@@ -81,6 +94,7 @@ describe('LearnerSyncService', () => {
     upsertCustomObject: jest.Mock;
     markWaiting: jest.Mock;
     wasSynced: jest.Mock;
+    findEnrollment: jest.Mock;
   };
 
   const service = (env: Record<string, string> = {}) =>
@@ -101,6 +115,7 @@ describe('LearnerSyncService', () => {
       })),
       markWaiting: jest.fn().mockResolvedValue(undefined),
       wasSynced: jest.fn().mockResolvedValue(false),
+      findEnrollment: jest.fn().mockResolvedValue('don:alpe'),
     };
   });
 
@@ -114,6 +129,7 @@ describe('LearnerSyncService', () => {
         outcome: 'synced',
         courses: 2,
         courseTracks: 2,
+        events: 0,
       });
       expect(upserts().map((u) => `${u.leafType} ${u.externalId}`)).toEqual([
         'aspire_course alp-course',
@@ -287,6 +303,81 @@ describe('LearnerSyncService', () => {
         .syncLearner(USER)
         .catch((e) => e);
       expect(error.rateLimitedMs).toBe(12000);
+    });
+  });
+
+  describe('event attendance', () => {
+    const withEvents = (events: EventAttendanceSource[]) =>
+      loader.load.mockResolvedValue(
+        snapshot(
+          [
+            item('alp-course', { cohortId: COHORT }),
+            item('elp-course', { pathwayId: 'p-1' }),
+          ],
+          events,
+        ),
+      );
+
+    it('writes an Attended record per attended event, after the courses and tracks', async () => {
+      withEvents([
+        attended('ev-1', 'alp-course'),
+        attended('ev-2', 'elp-course'),
+      ]);
+      const result = await service().syncLearner(USER);
+      expect(result.events).toBe(2);
+      const events = upserts().filter(
+        (u) => u.leafType === DevRevLeafType.EVENT_ATTENDANCE,
+      );
+      expect(events.map((u) => u.uniqueKey)).toEqual([
+        `EVNT:${USER}:ev-1`,
+        `EVNT:${USER}:ev-2`,
+      ]);
+      expect(events[0].fields).toMatchObject({
+        rev_user: 'don:revu',
+        program: 'ALP',
+        aspire_cohort: 'don:coht',
+        alp_enrollment: 'don:alpe',
+        event_id: 'ev-1',
+        attendance_status: 'Attended',
+        attended_minutes: 60,
+      });
+      expect(events[1].fields).toMatchObject({ program: 'ELP' });
+      expect(events[1].fields.aspire_cohort).toBeUndefined();
+      expect(events[1].fields.alp_enrollment).toBeUndefined();
+      expect(records.findEnrollment).toHaveBeenCalledTimes(1);
+      expect(records.findEnrollment).toHaveBeenCalledWith(USER, COHORT);
+    });
+
+    it('still writes the record when the alp_enrollment is not in DevRev', async () => {
+      withEvents([attended('ev-1', 'alp-course')]);
+      records.findEnrollment.mockResolvedValue(undefined);
+      await service().syncLearner(USER);
+      const event = upserts().find(
+        (u) => u.leafType === DevRevLeafType.EVENT_ATTENDANCE,
+      );
+      expect(event.fields.alp_enrollment).toBeUndefined();
+      expect(event.fields.aspire_cohort).toBe('don:coht');
+    });
+
+    it('waits with the rest when the Rev User is missing', async () => {
+      withEvents([attended('ev-1', 'alp-course')]);
+      records.resolveRevUser.mockRejectedValue(
+        new ParentMissingError(DevRevLeafType.REV_USER, USER),
+      );
+      await service()
+        .syncLearner(USER)
+        .catch(() => undefined);
+      expect(
+        upserts().some((u) => u.leafType === DevRevLeafType.EVENT_ATTENDANCE),
+      ).toBe(false);
+    });
+
+    it('skips events of a course held back by the cohort allowlist', async () => {
+      withEvents([attended('ev-2', 'elp-course')]);
+      await service({ DEVREV_SYNC_COHORT_ALLOWLIST: COHORT }).syncLearner(USER);
+      expect(
+        upserts().some((u) => u.leafType === DevRevLeafType.EVENT_ATTENDANCE),
+      ).toBe(false);
     });
   });
 

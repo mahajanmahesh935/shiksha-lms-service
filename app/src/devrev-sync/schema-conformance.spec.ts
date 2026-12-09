@@ -6,6 +6,7 @@ import {
   FieldMap,
   buildCourse,
   buildCourseTrack,
+  buildEventAttendance,
 } from './lms-payloads';
 
 /**
@@ -196,6 +197,40 @@ describe('DevRev schema conformance', () => {
       );
       expect(violations(payload, track)).toEqual([]);
     }
+  });
+
+  it('event_attendance: every field the LMS sends, ALP and ELP', () => {
+    const events = schema('event_attendance');
+    const event = {
+      userId: USER_ID,
+      eventId: 'e0000000-0000-4000-8000-000000000005',
+      lessonTitle: 'Leading with Purpose',
+      courseId: COURSE_ID,
+      timeSpentSeconds: 3600,
+    };
+    const alp = buildEventAttendance(alpCourse, event, {
+      revUserId: REV_USER,
+      cohortId: COHORT,
+      enrollmentId: 'don:core:dvrv-in-1:devo/x:custom_object/alp_enrollment/1',
+    });
+    expect(violations(alp, events)).toEqual([]);
+    // Only the fields the LMS can't know are missing.
+    expect(
+      events.fields
+        .map((f) => f.name)
+        .filter((n) => alp[n] === undefined)
+        .sort(),
+    ).toEqual(['event_date', 'event_type']);
+    expect(
+      violations(
+        buildEventAttendance(elpCourse, event, { revUserId: REV_USER }),
+        events,
+      ),
+    ).toEqual([]);
+    const idType = (name: string) =>
+      events.fields.find((f) => f.name === name)?.id_type;
+    expect(idType('alp_enrollment')).toEqual(['custom_object.alp_enrollment']);
+    expect(idType('aspire_cohort')).toEqual(['custom_object.aspire_cohort']);
   });
 
   it('references point at the right record types', () => {

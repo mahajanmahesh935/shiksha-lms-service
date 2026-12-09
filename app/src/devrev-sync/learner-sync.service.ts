@@ -1,6 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { DevRevApiError } from './devrev.client';
-import { courseKeys, courseTrackKeys } from './devrev-keys';
+import {
+  courseKeys,
+  courseTrackKeys,
+  eventAttendanceKeys,
+} from './devrev-keys';
 import {
   DevRevRecordService,
   ParentMissingError,
@@ -10,10 +14,13 @@ import { DevRevLeafType, NO_USER_ID } from './entities/devrev-sync.entity';
 import { LearnerCourse, LearnerSourceLoader } from './learner-source.loader';
 import {
   CourseSource,
+  EventAttendanceSource,
   buildCourse,
   buildCourseTrack,
+  buildEventAttendance,
   courseTitle,
   courseTrackTitle,
+  eventAttendanceTitle,
 } from './lms-payloads';
 
 export interface LearnerSyncResult {
@@ -22,6 +29,7 @@ export interface LearnerSyncResult {
   reason?: string;
   courses: number;
   courseTracks: number;
+  events: number;
 }
 
 export interface CourseSyncResult {
@@ -58,7 +66,8 @@ const isRetryable = (error: unknown): boolean =>
  * - syncLearner: for every course a learner is enrolled in, the
  *   aspire_course record (created if DevRev doesn't have it yet, updated if
  *   it changed), then their aspire_course_track, which references the course,
- *   the learner's Rev User and, for ALP, the aspire_cohort.
+ *   the learner's Rev User and, for ALP, the aspire_cohort. Then an Attended
+ *   event_attendance record for each event lesson they attended.
  * - syncCourse: one aspire_course on its own, when the course is created,
  *   changed, reordered, unpublished or deleted in the LMS.
  *
@@ -83,6 +92,7 @@ export class LearnerSyncService {
       reason,
       courses: 0,
       courseTracks: 0,
+      events: 0,
     });
 
     if (!this.config.canRun) return skipped('sync disabled');
@@ -141,16 +151,49 @@ export class LearnerSyncService {
       }
     }
 
+    let events = 0;
+    if (revUserId) {
+      const byId = new Map(courses.map((c) => [c.course.courseId, c.course]));
+      const enrollments = new Map<string, Promise<string | undefined>>();
+      for (const event of snapshot.events) {
+        const course = byId.get(event.courseId);
+        const refs = written.get(event.courseId);
+        if (!course || !refs) continue; // not allowed, or its course failed
+        try {
+          let enrollmentId: Promise<string | undefined> | undefined;
+          if (course.cohortId) {
+            enrollmentId = enrollments.get(course.cohortId);
+            if (!enrollmentId) {
+              enrollmentId = this.records.findEnrollment(
+                userId,
+                course.cohortId,
+              );
+              enrollments.set(course.cohortId, enrollmentId);
+            }
+          }
+          await this.upsertEventAttendance(course, event, {
+            revUserId,
+            cohortId: refs.cohortId,
+            enrollmentId: await enrollmentId,
+          });
+          events += 1;
+        } catch (error) {
+          failures.push(error);
+        }
+      }
+    }
+
     if (failures.length > 0) throw this.combine(`learner ${userId}`, failures);
 
     this.logger.log(
-      `learner ${userId} synced: courses=${written.size}, course_tracks=${tracks}`,
+      `learner ${userId} synced: courses=${written.size}, course_tracks=${tracks}, events=${events}`,
     );
     return {
       userId,
       outcome: 'synced',
       courses: written.size,
       courseTracks: tracks,
+      events,
     };
   }
 
@@ -233,6 +276,25 @@ export class LearnerSyncService {
       title: courseTrackTitle(course, track),
       fields: buildCourseTrack(course, track, refs),
       userId: track.userId,
+      cohortId: course.cohortId,
+      pathwayId: course.pathwayId,
+      courseId: course.courseId,
+    });
+  }
+
+  private async upsertEventAttendance(
+    course: CourseSource,
+    event: EventAttendanceSource,
+    refs: { revUserId: string; cohortId?: string; enrollmentId?: string },
+  ): Promise<void> {
+    const keys = eventAttendanceKeys(event.userId, event.eventId);
+    await this.records.upsertCustomObject({
+      leafType: DevRevLeafType.EVENT_ATTENDANCE,
+      uniqueKey: keys.uniqueKey,
+      externalId: keys.externalId,
+      title: eventAttendanceTitle(event),
+      fields: buildEventAttendance(course, event, refs),
+      userId: event.userId,
       cohortId: course.cohortId,
       pathwayId: course.pathwayId,
       courseId: course.courseId,

@@ -2,6 +2,8 @@ import {
   cohortKeys,
   courseKeys,
   courseTrackKeys,
+  enrollmentKeys,
+  eventAttendanceKeys,
   revUserKeys,
 } from './devrev-keys';
 
@@ -25,6 +27,22 @@ describe('devrev keys', () => {
     expect(cohortKeys(cohortId)).toEqual({
       externalId: cohortId,
       uniqueKey: `COHT:${cohortId}`,
+    });
+  });
+
+  it('alp_enrollment is ALPE:{userId}:{cohortId}, as in the user service', () => {
+    const cohortId = 'c0000000-0000-4000-8000-000000000002';
+    expect(enrollmentKeys(USER_ID, cohortId)).toEqual({
+      externalId: `${USER_ID}:${cohortId}`,
+      uniqueKey: `ALPE:${USER_ID}:${cohortId}`,
+    });
+  });
+
+  it('event_attendance is EVNT:{userId}:{eventId}', () => {
+    const eventId = 'e0000000-0000-4000-8000-000000000005';
+    expect(eventAttendanceKeys(USER_ID, eventId)).toEqual({
+      externalId: `${USER_ID}:${eventId}`,
+      uniqueKey: `EVNT:${USER_ID}:${eventId}`,
     });
   });
 

@@ -3,6 +3,7 @@ import {
   CourseTrackSource,
   buildCourse,
   buildCourseTrack,
+  buildEventAttendance,
   courseTrackTitle,
   payloadHash,
   programOf,
@@ -216,5 +217,67 @@ describe('buildCourseTrack', () => {
     expect(courseTrackTitle(course, track)).toBe(
       'Leadership Foundations · user-1',
     );
+  });
+});
+
+describe('buildEventAttendance', () => {
+  const event = {
+    userId: 'user-1',
+    eventId: 'event-1',
+    lessonTitle: 'Masterclass: Leading with Purpose',
+    courseId: 'course-1',
+    timeSpentSeconds: 2730,
+  };
+
+  it('sends Attended with minutes, cohort and enrollment for an ALP event', () => {
+    expect(
+      buildEventAttendance(course, event, {
+        revUserId: 'don:revu',
+        cohortId: 'don:cohort',
+        enrollmentId: 'don:alpe',
+      }),
+    ).toEqual({
+      rev_user: 'don:revu',
+      external_id: 'user-1:event-1',
+      aspire_user_id: 'user-1',
+      program: 'ALP',
+      aspire_cohort: 'don:cohort',
+      alp_enrollment: 'don:alpe',
+      event_id: 'event-1',
+      event_name: 'Masterclass: Leading with Purpose',
+      attendance_status: 'Attended',
+      attended_minutes: 46,
+    });
+  });
+
+  it('never sends event_date, event_type or other statuses', () => {
+    const fields = buildEventAttendance(course, event, { revUserId: 'r' });
+    expect(fields).not.toHaveProperty('event_date');
+    expect(fields).not.toHaveProperty('event_type');
+    expect(fields.attendance_status).toBe('Attended');
+  });
+
+  it('leaves attended_minutes out when no time was recorded', () => {
+    expect(
+      buildEventAttendance(
+        course,
+        { ...event, timeSpentSeconds: 0 },
+        { revUserId: 'r' },
+      ).attended_minutes,
+    ).toBeUndefined();
+  });
+
+  it('an ELP event has no cohort or enrollment', () => {
+    expect(
+      buildEventAttendance(
+        { ...course, cohortId: null, pathwayId: 'path-1' },
+        event,
+        { revUserId: 'r' },
+      ),
+    ).toMatchObject({
+      program: 'ELP',
+      aspire_cohort: undefined,
+      alp_enrollment: undefined,
+    });
   });
 });

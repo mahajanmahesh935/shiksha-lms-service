@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, LessThan, Not, Repository } from 'typeorm';
-import { cohortKeys, revUserKeys } from './devrev-keys';
+import { cohortKeys, enrollmentKeys, revUserKeys } from './devrev-keys';
 import {
   DevRevApiError,
   DevRevClient,
@@ -286,6 +286,42 @@ export class DevRevRecordService {
   }
 
   /**
+   * DevRev ID of the learner's alp_enrollment for a cohort, for the
+   * alp_enrollment field on event_attendance. Optional: undefined when the
+   * user service hasn't created it (never created here). Found IDs are
+   * stored; a miss is looked up again on the next sync.
+   */
+  async findEnrollment(
+    userId: string,
+    cohortId: string,
+  ): Promise<string | undefined> {
+    const keys = enrollmentKeys(userId, cohortId);
+    const row = await this.findRow(
+      DevRevLeafType.ALP_ENROLLMENT,
+      keys.externalId,
+    );
+    if (row?.devrevId) return row.devrevId;
+    const found = await this.findCustomObjectId(
+      DevRevLeafType.ALP_ENROLLMENT,
+      keys.externalId,
+    );
+    if (found) {
+      await this.rememberId(
+        row,
+        DevRevLeafType.ALP_ENROLLMENT,
+        keys.externalId,
+        userId,
+        found,
+        { cohortId },
+      );
+      return found;
+    }
+    return this.config.dryRun
+      ? `don:dry-run:alp_enrollment:${keys.externalId}`
+      : undefined;
+  }
+
+  /**
    * Whether this record was ever written to DevRev. An unpublished course
    * that never was is left out rather than created as Unpublished.
    */
@@ -313,7 +349,7 @@ export class DevRevRecordService {
 
   /**
    * Mark records so the next sync re-sends them in full: these learners'
-   * course_track records, and the course records of a cohort, pathway or
+   * course_track and event_attendance records, and the course records of a cohort, pathway or
    * course being resynced.
    */
   async markForResync(
@@ -326,7 +362,10 @@ export class DevRevRecordService {
       const result = await this.syncRepository.update(
         {
           userId: In(userIds.slice(i, i + 1000)),
-          leafType: DevRevLeafType.COURSE_TRACK,
+          leafType: In([
+            DevRevLeafType.COURSE_TRACK,
+            DevRevLeafType.EVENT_ATTENDANCE,
+          ]),
         },
         reset,
       );

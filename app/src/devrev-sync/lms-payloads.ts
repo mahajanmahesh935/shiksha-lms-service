@@ -1,11 +1,16 @@
 import { createHash } from 'crypto';
-import { cohortKeys, courseKeys, courseTrackKeys } from './devrev-keys';
+import {
+  cohortKeys,
+  courseKeys,
+  courseTrackKeys,
+  eventAttendanceKeys,
+} from './devrev-keys';
 
 /**
  * Pure builders from LMS rows to DevRev field maps. No I/O here, so every
  * mapping rule is unit-tested in lms-payloads.spec.ts, and
  * schema-conformance.spec.ts checks every field against
- * docs/devrev/schemas/aspire_course{,_track}.schema.json.
+ * docs/devrev/schemas/{aspire_course,aspire_course_track,event_attendance}.schema.json.
  *
  * Builders return names without the tnt__ prefix; toCustomFields() adds it.
  */
@@ -50,6 +55,22 @@ export interface CourseTrackSource {
   /** Newest lesson_track.updatedAt in this course. */
   lastLessonActivityAt: Date | string | null;
   certificateIssued: boolean | null;
+}
+
+/**
+ * A learner's attendance at an event lesson (format = event): a completed
+ * lesson_track, which the event service sets through
+ * PATCH /tracking/event/:eventId when the learner attended.
+ */
+export interface EventAttendanceSource {
+  userId: string;
+  /** The event lesson's media.source: the event service's eventId. */
+  eventId: string;
+  /** Lesson title; the event's own title lives in the event service. */
+  lessonTitle: string;
+  courseId: string;
+  /** lesson_track.timeSpent in seconds (the most among completed attempts). */
+  timeSpentSeconds: number | null;
 }
 
 // ---------- value helpers ----------
@@ -246,9 +267,47 @@ export function buildCourseTrack(
   };
 }
 
-/** Record titles. The LMS owns both records, so titles are kept up to date. */
+export interface EventAttendanceRefs extends CourseRefs {
+  /** DevRev ID of the learner's Rev User. */
+  revUserId: string;
+  /** DevRev ID of the learner's alp_enrollment for the cohort (ALP), if found. */
+  enrollmentId?: string;
+}
+
+/**
+ * Fields of an event_attendance record. The LMS only hears about attendance,
+ * so it only ever sends Attended. event_date, event_type and the other
+ * statuses (Enrolled, No-show, Cancelled) live in the event service and are
+ * not sent.
+ */
+export function buildEventAttendance(
+  course: CourseSource,
+  event: EventAttendanceSource,
+  refs: EventAttendanceRefs,
+): FieldMap {
+  const keys = eventAttendanceKeys(event.userId, event.eventId);
+  const seconds = Math.max(0, Number(event.timeSpentSeconds) || 0);
+  return {
+    rev_user: refs.revUserId,
+    external_id: keys.externalId,
+    aspire_user_id: event.userId,
+    program: programOf(course),
+    aspire_cohort: refs.cohortId,
+    alp_enrollment: refs.enrollmentId,
+    event_id: event.eventId,
+    event_name: event.lessonTitle || undefined,
+    attendance_status: 'Attended',
+    attended_minutes: seconds > 0 ? Math.round(seconds / 60) : undefined,
+  };
+}
+
+/** Record titles. The LMS owns these records, so titles are kept up to date. */
 export function courseTitle(course: CourseSource): string {
   return course.title || course.courseId;
+}
+
+export function eventAttendanceTitle(event: EventAttendanceSource): string {
+  return `${event.lessonTitle || event.eventId} · ${event.userId}`;
 }
 
 export function courseTrackTitle(

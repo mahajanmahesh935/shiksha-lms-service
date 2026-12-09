@@ -1,6 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
-import { CourseSource, CourseTrackSource } from './lms-payloads';
+import {
+  CourseSource,
+  CourseTrackSource,
+  EventAttendanceSource,
+} from './lms-payloads';
 
 /** One course the learner is enrolled in, and their progress in it. */
 export interface LearnerCourse {
@@ -12,6 +16,8 @@ export interface LearnerCourse {
 export interface LearnerSnapshot {
   userId: string;
   courses: LearnerCourse[];
+  /** Events the learner attended, in the courses above. One per eventId. */
+  events: EventAttendanceSource[];
 }
 
 interface Row {
@@ -33,6 +39,10 @@ interface Row {
   certificateIssued: boolean | null;
   lastLessonActivityAt: Date | null;
 }
+
+/** LessonFormat.EVENT and TrackingStatus.COMPLETED. */
+const FORMAT_EVENT = 'event';
+const TRACK_COMPLETED = 'completed';
 
 /**
  * Column value of CourseStatus, EnrollmentStatus and LessonStatus. A plain
@@ -122,7 +132,57 @@ export class LearnerSourceLoader {
         },
       });
     }
-    return { userId, courses };
+    const events = await this.loadAttendedEvents(
+      userId,
+      courses.map((c) => c.course.courseId),
+    );
+    return { userId, courses, events };
+  }
+
+  /**
+   * Published event lessons in these courses that the learner has a
+   * completed lesson_track for. The event service marks the track completed
+   * when the learner attended. One per eventId (media.source); if the same
+   * event is in several lessons, the first row wins.
+   */
+  private async loadAttendedEvents(
+    userId: string,
+    courseIds: string[],
+  ): Promise<EventAttendanceSource[]> {
+    if (courseIds.length === 0) return [];
+    const rows: Array<{
+      eventId: string;
+      lessonTitle: string;
+      courseId: string;
+      timeSpentSeconds: number | string | null;
+    }> = await this.dataSource.query(
+      `SELECT m."source" AS "eventId", l."title" AS "lessonTitle", l."courseId",
+              MAX(lt."timeSpent") AS "timeSpentSeconds"
+         FROM lessons l
+         JOIN media m ON m."mediaId" = l."mediaId"
+         JOIN lesson_track lt
+              ON lt."lessonId" = l."lessonId" AND lt."userId" = $1
+        WHERE l."courseId" = ANY($2::uuid[])
+          AND l."format" = $3
+          AND l."status" = $4
+          AND lt."status" = $5
+        GROUP BY m."source", l."title", l."courseId", l."ordering"
+        ORDER BY l."courseId", l."ordering"`,
+      [userId, courseIds, FORMAT_EVENT, PUBLISHED, TRACK_COMPLETED],
+    );
+    const events = new Map<string, EventAttendanceSource>();
+    for (const row of rows) {
+      if (!isUuid(row.eventId) || events.has(row.eventId)) continue;
+      events.set(row.eventId, {
+        userId,
+        eventId: row.eventId,
+        lessonTitle: row.lessonTitle,
+        courseId: row.courseId,
+        timeSpentSeconds:
+          row.timeSpentSeconds === null ? null : Number(row.timeSpentSeconds),
+      });
+    }
+    return [...events.values()];
   }
 
   /**

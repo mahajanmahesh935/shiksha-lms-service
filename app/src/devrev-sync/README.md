@@ -4,20 +4,21 @@ Keeps DevRev in step with the LMS's courses and learners' course progress. It fo
 user service's DevRev sync (`user-microservice/src/devrev-sync`): same environment
 variables, same write pattern, same admin endpoints.
 
-The LMS owns two DevRev records, which mirror its own tables:
+The LMS writes three DevRev records:
 
 | DevRev record | LMS table | One record per |
 | --- | --- | --- |
 | `aspire_course` (Aspire Course) | `courses` | course |
 | `aspire_course_track` (Aspire Course Track) | `user_enrollments` + `course_track` | learner × course they are enrolled in |
+| `event_attendance` (Attended only, see [Event attendance](#event-attendance)) | event lessons + `lesson_track` | learner × event they attended |
 
 Their schemas are [aspire_course.schema.json](../../../docs/devrev/schemas/aspire_course.schema.json)
 and [aspire_course_track.schema.json](../../../docs/devrev/schemas/aspire_course_track.schema.json).
 They have to be created in DevRev before the sync is turned on.
 
 The LMS writes nothing else. The user service owns Rev Users, `aspire_cohort`,
-`alp_enrollment` and `elp_pathway`; the LMS only looks up the Rev User and the
-`aspire_cohort` to fill the reference fields.
+`alp_enrollment` and `elp_pathway`; the LMS only looks up the Rev User, the
+`aspire_cohort` and the `alp_enrollment` to fill the reference fields.
 
 Off unless `DEVREV_SYNC_ENABLED=true`. Nothing connects to Redis while it is off.
 
@@ -52,11 +53,12 @@ never throws into the request and is never awaited. Changes inside the debounce 
 | `recalculate-progress-queue.service`: end of a job | `total_lessons` |
 
 **Learner jobs** (`learner:{userId}`): every course the learner is enrolled in, then their
-course tracks.
+course tracks, then the events they attended.
 
 | Where | Why |
 | --- | --- |
-| `tracking.service`: `startLessonAttempt`, `manageLessonAttempt`, `updateProgress`, `updateEventProgress` | `last_activity_at`, lesson counts |
+| `tracking.service`: `startLessonAttempt`, `manageLessonAttempt`, `updateProgress` | `last_activity_at`, lesson counts |
+| `tracking.service`: `updateEventProgress` (`PATCH /tracking/event/:eventId`) | event attendance, lesson counts |
 | `tracking.service`: `updateCourseAndModuleTracking` | progress and completion, including results from `aspire-leader` update-test-progress |
 | `tracking.service`: `updateCourseTracking` | course status set directly |
 | `enrollments.service`: `enrollSingleCourse` (also `enrollByCohort`), `update`, `hardDelete` | new or changed enrollments |
@@ -89,6 +91,29 @@ makes no call. Every update sends the title and all fields; the LMS owns these r
 | `aspire_course` | `{courseId}` | `CRSE:{courseId}` |
 | `aspire_course_track` | `{userId}:{courseId}` | `CRST:{userId}:{courseId}` |
 | `aspire_cohort` (lookup) | `{cohortId}` | `COHT:{cohortId}`, as in the user service |
+
+## Event attendance
+
+An event appears in a course as a lesson with `format = event` whose `media.source` is the
+event service's eventId. When a learner attends, the event service calls
+`PATCH /tracking/event/:eventId`, which marks their `lesson_track` completed (with the time
+spent) and queues the learner. The learner job then writes one `event_attendance` record
+per attended event:
+
+| Field | Source |
+| --- | --- |
+| `rev_user` | The learner's Rev User |
+| `external_id`, `aspire_user_id`, `event_id` | `{userId}:{eventId}`, userId, `media.source`; unique_key `EVNT:{userId}:{eventId}` |
+| `program` | From the course: ALP (`params.cohortId`) or ELP (`params.pathwayId`) |
+| `aspire_cohort` | ALP only: the cohort's `aspire_cohort` |
+| `alp_enrollment` | ALP only: the learner's `alp_enrollment` (`ALPE:{userId}:{cohortId}`, created by the user service). Optional: left out if it isn't in DevRev yet, and added on a later sync once it is |
+| `event_name` | The event lesson's title |
+| `attendance_status` | Always `Attended` |
+| `attended_minutes` | The most `lesson_track.timeSpent` among completed attempts ÷ 60, rounded. Left out when 0 |
+
+**Not sent**, because the LMS doesn't know them: `event_date`, `event_type`, and the statuses
+Enrolled, No-show and Cancelled. Events that aren't lessons in a cohort or pathway course
+are never synced from here. It runs whenever the sync runs (`DEVREV_SYNC_ENABLED`).
 
 ## Field rules
 
@@ -163,7 +188,7 @@ by the earlier version of the script.
 
 | Endpoint | Purpose |
 | --- | --- |
-| `POST /resync` with one of `{ "userId" }`, `{ "courseId" }`, `{ "cohortId" }`, `{ "pathwayId" }` | Re-send in full, ignoring the "unchanged" check: the learner's tracks, or a course, cohort or pathway with all its learners |
+| `POST /resync` with one of `{ "userId" }`, `{ "courseId" }`, `{ "cohortId" }`, `{ "pathwayId" }` | Re-send in full, ignoring the "unchanged" check: the learner's tracks and event attendance, or a course, cohort or pathway with all its learners |
 | `POST /backfill` with one of `{ "courseId" }`, `{ "cohortId" }`, `{ "pathwayId" }`, `"dryRun"?` | Queue every learner of a course, cohort or pathway. Hashes are kept, so a repeat only sends what changed. Run it **after** the user service's backfill, so Rev Users and cohorts exist |
 | `GET /status?cohortId=&courseId=` | Counts by record type and status, queue counts, the latest 50 `FAILED` or `REJECTED` records |
 | `POST /cron/retry-failed` | Re-queue learners and courses with a `FAILED` record, e.g. every 15 minutes |
