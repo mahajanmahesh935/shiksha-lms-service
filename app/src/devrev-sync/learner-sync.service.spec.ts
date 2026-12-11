@@ -205,48 +205,33 @@ describe('LearnerSyncService', () => {
       ]);
     });
 
-    it('still writes the courses when the Rev User is missing, and marks the tracks waiting', async () => {
+    it('still writes the courses when the Rev User is missing, then skips the learner without a FAILED row', async () => {
       records.resolveRevUser.mockRejectedValue(
         new ParentMissingError(DevRevLeafType.REV_USER, USER),
       );
-      const error = await service()
-        .syncLearner(USER)
-        .catch((e) => e);
-      expect(error).toBeInstanceOf(LearnerSyncError);
-      expect(error.retryable).toBe(true);
+      const result = await service().syncLearner(USER);
+      expect(result.outcome).toBe('skipped');
+      expect(result.reason).toContain('rev_user u-1 is not in DevRev yet');
+      expect(result.courses).toBe(2);
       expect(upserts().map((u) => u.leafType)).toEqual([
         'aspire_course',
         'aspire_course',
       ]);
-      expect(records.markWaiting).toHaveBeenCalledTimes(2);
-      expect(records.markWaiting.mock.calls[0]).toEqual([
-        DevRevLeafType.COURSE_TRACK,
-        `${USER}:alp-course`,
-        USER,
-        expect.objectContaining({ courseId: 'alp-course', cohortId: COHORT }),
-        expect.stringContaining('waiting for parent'),
-      ]);
+      expect(records.markWaiting).not.toHaveBeenCalled();
     });
 
     it('a missing cohort holds back that course and its track only', async () => {
       records.resolveCohort.mockRejectedValue(
         new ParentMissingError(DevRevLeafType.ASPIRE_COHORT, COHORT),
       );
-      const error = await service()
-        .syncLearner(USER)
-        .catch((e) => e);
-      expect(error.retryable).toBe(true);
+      const result = await service().syncLearner(USER);
+      expect(result.outcome).toBe('skipped');
+      expect(result.reason).toContain('aspire_cohort c-1 is not in DevRev yet');
       expect(upserts().map((u) => u.externalId)).toEqual([
         'elp-course',
         `${USER}:elp-course`,
       ]);
-      expect(records.markWaiting).toHaveBeenCalledWith(
-        DevRevLeafType.COURSE_TRACK,
-        `${USER}:alp-course`,
-        USER,
-        expect.anything(),
-        expect.stringContaining('aspire_cohort c-1 is not in DevRev yet'),
-      );
+      expect(records.markWaiting).not.toHaveBeenCalled();
     });
 
     it('skips the track of a course that failed, writes the rest, then fails the job', async () => {
@@ -264,6 +249,21 @@ describe('LearnerSyncService', () => {
         'elp-course',
         `${USER}:elp-course`,
       ]);
+    });
+
+    it('still retries a real DevRev failure when the Rev User is also missing', async () => {
+      records.resolveRevUser.mockRejectedValue(
+        new ParentMissingError(DevRevLeafType.REV_USER, USER),
+      );
+      records.upsertCustomObject.mockImplementation(async (input) => {
+        if (input.externalId === 'alp-course') throw unavailable();
+        return { devrevId: `don:${input.externalId}` };
+      });
+      const error = await service()
+        .syncLearner(USER)
+        .catch((e) => e);
+      expect(error).toBeInstanceOf(LearnerSyncError);
+      expect(error.retryable).toBe(true);
     });
 
     it('is not retryable when every failure is a schema error', async () => {
@@ -430,25 +430,18 @@ describe('LearnerSyncService', () => {
       expect(records.upsertCustomObject).not.toHaveBeenCalled();
     });
 
-    it('waits for a missing cohort, with a FAILED course row for retry-failed', async () => {
+    it('skips a course whose cohort is missing, without a FAILED row or a retry', async () => {
       loader.loadCourse.mockResolvedValue(
         courseSource('alp-course', { cohortId: COHORT }),
       );
       records.resolveCohort.mockRejectedValue(
         new ParentMissingError(DevRevLeafType.ASPIRE_COHORT, COHORT),
       );
-      const error = await service()
-        .syncCourse('alp-course')
-        .catch((e) => e);
-      expect(error).toBeInstanceOf(LearnerSyncError);
-      expect(error.retryable).toBe(true);
-      expect(records.markWaiting).toHaveBeenCalledWith(
-        DevRevLeafType.COURSE,
-        'alp-course',
-        NO_USER_ID,
-        expect.objectContaining({ courseId: 'alp-course' }),
-        expect.stringContaining('waiting for parent'),
-      );
+      const result = await service().syncCourse('alp-course');
+      expect(result.outcome).toBe('skipped');
+      expect(result.reason).toContain('aspire_cohort c-1 is not in DevRev yet');
+      expect(records.markWaiting).not.toHaveBeenCalled();
+      expect(records.upsertCustomObject).not.toHaveBeenCalled();
     });
   });
 });

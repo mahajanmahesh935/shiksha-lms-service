@@ -75,8 +75,10 @@ course tracks, then the events they attended.
 3. **Rev User.** Found by `rev-users.list {external_ref: userId}`.
 4. **Course track**, referencing all three, created or updated the same way.
 
-If the Rev User or the cohort is missing, the records that need it wait (row `FAILED`,
-"waiting for parent") and are retried: the user service creates them. With
+If the Rev User or the cohort is missing, the records that need it are skipped: no row,
+no failed job, no retry. The job ends as `skipped` with the reason. The user service
+creates them; after its backfill, run this service's backfill (or the learner's next
+change syncs them). With
 `DEVREV_SYNC_CREATE_PARENTS=true` the LMS creates a key-fields-only Rev User or cohort
 instead, which the user service fills in on its next sync. A track whose course failed is
 skipped until the retry.

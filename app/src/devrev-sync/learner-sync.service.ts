@@ -111,12 +111,20 @@ export class LearnerSyncService {
     // Courses first: a course track needs its course's DevRev ID. They don't
     // depend on the learner, so they go even if the Rev User is missing.
     const written = new Map<string, { courseId: string; cohortId?: string }>();
+    const waitingFor = new Set<string>();
     for (const { course } of courses) {
       try {
         const cohortId = await cohorts.get(course);
         const courseId = await this.upsertCourse(course, cohortId);
         written.set(course.courseId, { courseId, cohortId });
       } catch (error) {
+        // A cohort the user service hasn't created yet: skip this course (and
+        // its track) without a FAILED row or a retry. A backfill or the next
+        // change for this learner picks it up once the cohort exists.
+        if (error instanceof ParentMissingError) {
+          waitingFor.add(error.message);
+          continue;
+        }
         failures.push(error);
         // Keep a FAILED row under the learner so retry-failed picks them up.
         if (isRetryable(error)) {
@@ -129,12 +137,10 @@ export class LearnerSyncService {
     try {
       revUserId = await this.records.resolveRevUser(userId);
     } catch (error) {
-      if (error instanceof ParentMissingError) {
-        for (const { course } of courses) {
-          await this.markTrackWaiting(userId, course, error);
-        }
-      }
-      failures.push(error);
+      // No Rev User yet: the user service creates it. Skip this learner's
+      // tracks and events without a FAILED row or a retry.
+      if (error instanceof ParentMissingError) waitingFor.add(error.message);
+      else failures.push(error);
     }
 
     let tracks = 0;
@@ -185,6 +191,19 @@ export class LearnerSyncService {
 
     if (failures.length > 0) throw this.combine(`learner ${userId}`, failures);
 
+    if (waitingFor.size > 0) {
+      const reason = `waiting for ${[...waitingFor].join('; ')}`;
+      this.logger.debug(`learner ${userId} partly skipped, ${reason}`);
+      return {
+        userId,
+        outcome: 'skipped',
+        reason,
+        courses: written.size,
+        courseTracks: tracks,
+        events,
+      };
+    }
+
     this.logger.log(
       `learner ${userId} synced: courses=${written.size}, course_tracks=${tracks}, events=${events}`,
     );
@@ -228,14 +247,9 @@ export class LearnerSyncService {
       const cohortId = await new CohortCache(this.records).get(course);
       await this.upsertCourse(course, cohortId);
     } catch (error) {
+      // Its cohort isn't in DevRev yet: skip without a FAILED row or a retry.
       if (error instanceof ParentMissingError) {
-        await this.records.markWaiting(
-          DevRevLeafType.COURSE,
-          courseKeys(courseId).externalId,
-          NO_USER_ID,
-          course,
-          `waiting for parent: ${error.message}`,
-        );
+        return skipped(`waiting for ${error.message}`);
       }
       throw this.combine(`course ${courseId}`, [error]);
     }
